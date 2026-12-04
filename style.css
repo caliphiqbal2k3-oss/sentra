@@ -445,3 +445,8 @@ body.has-ib .topbar{padding-top:calc(var(--safe-t) + 110px)}
 .lvlbtn{display:inline-flex;align-items:center;gap:3px;border:0;cursor:pointer;font:inherit;font-size:12px;font-weight:650;padding:3px 9px}
 .lvlbtn svg{width:13px;height:13px;stroke-width:2.4}
 .selactions button{min-width:52px}
+.fromrow{justify-content:flex-start;gap:10px}
+.fromrow .av.sm{width:34px;height:34px;font-size:15px}
+.fromrow h3{font-size:17px}
+.acc.mixed{background:var(--bg2);color:var(--muted)}
+.acc.short{display:inline-block;margin-top:4px;white-space:nowrap}

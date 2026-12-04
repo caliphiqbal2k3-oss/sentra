@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.8.0';
+const VERSION = '1.8.1';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -916,9 +916,9 @@ function sortList(list) {
 }
 function renderSection(id) {
   const shr = !!S.route.shared;
-  const folder = shr ? (S.shared || []).find(x => x.id === id) || {} : null;
+  const folder = shr ? (S.sharedCatMap || {})[id] || (S.shared || []).find(x => x.id === id) || {} : null;
   const isRoot = id === ROOT_ID || shr;
-  const name = shr ? (folder.name === 'SENTRA' ? 'Everything' : folder.name || 'Shared') : sectionName(id) || 'Category';
+  const name = shr ? folder.name || 'Shared' : sectionName(id) || 'Category';
   const loadingShared = shr && !S.sfiles[id];
   const all = ((shr ? S.sfiles[id] : S.files[id]) || []).map(f => ({ ...f, _sec: id }));
   const present = new Set(all.map(filterKind));
@@ -937,12 +937,12 @@ function renderSection(id) {
     : `<div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>${esc(name)}</h2>
       ${all.length && !shr ? `<button class="iconbtn" data-act="selstart" aria-label="Select documents">${ico('checks')}</button>` : ''}
       ${isRoot ? '' : `<button class="iconbtn" data-act="secmenu" aria-label="Category options">${ico('more')}</button>`}</div>`}
-    <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}${shr ? `<div class="status"><span class="dot ok">${ico('users')}</span>Shared by ${esc(((folder.owners || [])[0] || {}).displayName || 'someone')} · <span class="acc ${accessOf(folder)}">${LEVELS[accessOf(folder)].label}</span></div>` : statusLine()}
+    <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}${shr ? `<div class="status"><span class="dot ok">${ico('users')}</span>Shared by ${esc(((folder.owners || [])[0] || {}).displayName || 'someone')} · <span class="acc ${catAccess(folder)}">${accLabel(catAccess(folder))}</span></div>` : statusLine()}
       ${chips}${listHtml}
     </div>
     ${S.sel ? `<nav class="selactions">${[['share', 'users', 'Share'], ['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
       `<button class="${a === 'delete' ? 'danger' : ''}" data-bulk="${a}" ${S.sel.size ? '' : 'disabled'}>${ico(ic)}<span>${l}</span></button>`).join('')}</nav>`
-    : (!shr || caps(folder).canAddChildren) ? `<button class="fab" data-act="add" aria-label="Add document">${ico('plus')}</button>` : ''}</div>`;
+    : (!shr || (!folder.virtual && caps(folder).canAddChildren)) ? `<button class="fab" data-act="add" aria-label="Add document">${ico('plus')}</button>` : ''}</div>`;
 }
 
 function renderSettings() {
@@ -1680,7 +1680,10 @@ async function shareItem(item, email, level, notify) {
   const msg = `${me().name || 'Someone'} shared “${item.name}” with you in SENTRA. Open it here: ${CFG.appUrl}`;
   const qs = `sendNotificationEmail=${notify ? 'true' : 'false'}${notify ? '&emailMessage=' + encodeURIComponent(msg) : ''}&fields=id`;
   await driveJSON(`${API}/files/${item.id}/permissions?${qs}`, 'POST', { type: 'user', role: LEVELS[level].role, emailAddress: email });
-  await driveJSON(`${API}/files/${item.id}?fields=id`, 'PATCH', { properties: { sentraShare: '1' } });
+  const tags = { sentraShare: '1' };
+  if (item.id === ROOT_ID) tags.sentraRoot = '1';
+  else if (item.mimeType !== FOLDER) tags.sentraCat = sectionName(item._sec || (item.parents || [])[0]) || 'Other';
+  await driveJSON(`${API}/files/${item.id}?fields=id`, 'PATCH', { properties: tags });
   if (level === 'view') await setViewOnly(item, true);
   else if (level === 'download' && (item.copyRequiresWriterPermission || (item.properties || {}).sentraViewOnly === '1' || (item.id === ROOT_ID && S.rootViewOnly))) await setViewOnly(item, false);
   rememberPerson(email);
@@ -1716,27 +1719,67 @@ async function discoverPeople() {
 }
 
 /* --- Shared with me ------------------------------------------------------------------------- */
+async function listShared(id) {
+  const out = []; let page = '';
+  do {
+    const qq = encodeURIComponent(`'${id}' in parents and trashed = false`);
+    const j = await (await gfetch(`${API}/files?q=${qq}&fields=nextPageToken,files(${SHARED_FIELDS})&pageSize=1000&orderBy=folder,name${page ? '&pageToken=' + page : ''}`)).json();
+    out.push(...(j.files || [])); page = j.nextPageToken || '';
+  } while (page);
+  return out;
+}
+// Shared with me, organised like the owner's home: one group per person, category cards inside
 async function loadShared() {
   if (!token()) return;
   const q = encodeURIComponent(`sharedWithMe = true and properties has { key='sentraShare' and value='1' } and trashed = false`);
   const r = await gfetch(`${API}/files?q=${q}&fields=files(${SHARED_FIELDS})&pageSize=500&orderBy=folder,name`);
   S.shared = ((await r.json()).files || []);
-  S.sharedNames = S.sharedNames || {};
-  S.shared.forEach(f => { if (f.mimeType === FOLDER) S.sharedNames[f.id] = f.name; });
-  if (S.route.name === 'shared' || S.route.name === 'home') render();
+  const groups = {}, catMap = {}, sfiles = {};
+  const ownerOf = (f) => (f.owners || [])[0] || {};
+  const keyOf = (o) => (o.emailAddress || 'unknown').toLowerCase();
+  const addCat = (owner, cat) => { const k = keyOf(owner); (groups[k] = groups[k] || { email: k, name: owner.displayName || k, cats: [] }); if (!catMap[cat.id]) { groups[k].cats.push(cat); catMap[cat.id] = cat; } };
+  const folderCat = (f, owner, extraProps) => ({ id: f.id, name: f.name, owners: [owner], capabilities: f.capabilities, properties: { ...(f.properties || {}), ...(extraProps || {}) }, folder: true });
+  for (const f of S.shared.filter(x => x.mimeType === FOLDER)) {
+    const owner = ownerOf(f);
+    if ((f.properties || {}).sentraRoot === '1' || f.name === 'SENTRA') {
+      let kids = []; try { kids = await listShared(f.id); } catch {}
+      const vo = (f.properties || {}).sentraViewOnly === '1' ? { sentraViewOnly: '1' } : {};
+      kids.filter(k => k.mimeType === FOLDER).forEach(k => addCat(owner, folderCat(k, owner, vo)));
+      const loose = kids.filter(k => k.mimeType !== FOLDER);
+      if (loose.length) { const id = 'v:' + f.id; sfiles[id] = loose; addCat(owner, { id, name: 'Unsorted', owners: [owner], virtual: true }); }
+    } else addCat(owner, folderCat(f, owner));
+  }
+  for (const f of S.shared.filter(x => x.mimeType !== FOLDER)) {
+    const owner = ownerOf(f), k = keyOf(owner), cat = (f.properties || {}).sentraCat || 'Other';
+    if (groups[k] && groups[k].cats.some(c => c.folder && c.name === cat)) continue; // already inside a shared category
+    const id = 'v:' + k + ':' + cat;
+    if (!catMap[id]) { sfiles[id] = []; addCat(owner, { id, name: cat, owners: [owner], virtual: true }); }
+    sfiles[id].push(f);
+  }
+  await Promise.all(Object.values(catMap).filter(c => c.folder).map(async c => {
+    try { sfiles[c.id] = (await listShared(c.id)).filter(x => x.mimeType !== FOLDER); } catch { sfiles[c.id] = []; }
+  }));
+  Object.values(groups).forEach(g => g.cats.sort((a, b) => a.name.localeCompare(b.name)));
+  S.sfiles = sfiles; S.sharedCatMap = catMap; S.sharedGroups = Object.values(groups).sort((a, b) => a.name.localeCompare(b.name));
+  S.sharedNames = {}; Object.values(catMap).forEach(c => { S.sharedNames[c.id] = c.name; });
+  if (['shared', 'home', 'friend'].includes(S.route.name) || (S.route.name === 'section' && S.route.shared)) render();
+}
+function catAccess(c) {
+  if (!c.virtual) return accessOf(c);
+  const levels = new Set((S.sfiles[c.id] || []).map(accessOf));
+  return levels.size === 1 ? [...levels][0] : 'mixed';
+}
+const accLabel = (k) => k === 'mixed' ? 'Mixed access' : LEVELS[k].label;
+function sharedCards(cats) {
+  return `<div class="grid">${cats.map(c => { const l = catIcon(c.name); const n = (S.sfiles[c.id] || []).length; const a = catAccess(c); return `
+    <button class="sec" style="${l.style}" data-shared-open="${c.id}">${l.html}
+      <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${n} document${n === 1 ? '' : 's'}</div><span class="acc ${a} short">${{ view: 'View only', download: 'Download', edit: 'Can edit', mixed: 'Mixed' }[a]}</span></span></button>`; }).join('')}</div>`;
 }
 async function openSharedFolder(id) {
   history.pushState({ r: 1 }, ''); go({ name: 'section', id, shared: true });
   if (!S.sfiles[id] && navigator.onLine && token()) {
-    try {
-      const out = []; let page = '';
-      do {
-        const qq = encodeURIComponent(`'${id}' in parents and trashed = false`);
-        const j = await (await gfetch(`${API}/files?q=${qq}&fields=nextPageToken,files(${SHARED_FIELDS})&pageSize=1000&orderBy=folder,name${page ? '&pageToken=' + page : ''}`)).json();
-        out.push(...(j.files || [])); page = j.nextPageToken || '';
-      } while (page);
-      S.sfiles[id] = out.filter(f => f.mimeType !== FOLDER);
-    } catch (e) { S.sfiles[id] = []; handleErr(e); }
+    try { S.sfiles[id] = (await listShared(id)).filter(f => f.mimeType !== FOLDER); }
+    catch (e) { S.sfiles[id] = []; handleErr(e); }
     if (S.route.id === id) render();
   }
 }
@@ -1914,7 +1957,7 @@ function levelMenu(item, email) {
 function renderFriend() {
   const email = S.route.email;
   const items = (S.friendItems || {})[email];
-  const theirs = (S.shared || []).filter(f => ((f.owners || [])[0] || {}).emailAddress && f.owners[0].emailAddress.toLowerCase() === email);
+  const theirGroup = (S.sharedGroups || []).find(g => g.email === email);
   const info = friendInfo()[email] || {};
   const owner = isOwnerOfApp();
   const nameOf = (it) => it.id === ROOT_ID ? 'Everything in SENTRA' : it.name;
@@ -1936,9 +1979,7 @@ function renderFriend() {
         <button class="chip" data-sharepick="cats">${ico('folder')}Categories</button>
         <button class="chip" data-sharepick="everything">${ico('checks')}Everything</button></div>
       <div class="headrow" style="margin-top:22px"><h3>They share with you</h3></div>
-      ${theirs.length ? `<div class="list">${theirs.map(f => f.mimeType === FOLDER
-        ? `<div class="file secrow" data-shared-open="${f.id}">${catIcon(f.name).html}<div class="meta"><div class="t">${esc(f.name === 'SENTRA' ? 'Everything' : f.name)}</div><div class="s"><span class="acc ${accessOf(f)}">${LEVELS[accessOf(f)].label}</span></div></div><span class="chev">${ico('right')}</span></div>`
-        : fileRow({ ...f, _sec: 'shared' })).join('')}</div>` : '<div class="empty small">Nothing yet. When they share with you, it appears here.</div>'}
+      ${theirGroup && theirGroup.cats.length ? sharedCards(theirGroup.cats) : '<div class="empty small">Nothing yet. When they share with you, it appears here.</div>'}
       <div class="group" style="margin-top:24px">
         <button class="opt" data-act="reinvite"><span class="oi">${ico('send')}</span>Send the app link again</button>
         ${items && items.length ? `<button class="opt danger" data-act="stopallfriend"><span class="oi">${ico('x')}</span>Stop sharing everything</button>` : ''}
@@ -1988,17 +2029,10 @@ function renderShared() {
   const tab = S.route.tab || 'withme';
   let body = '';
   if (tab === 'withme') {
-    const list = S.shared || [];
-    if (!token() && !list.length) body = '<div class="empty">Connect to Google Drive to see what others shared with you.</div>';
-    else if (!list.length) body = `<div class="empty">Nothing has been shared with you yet.<br><small>When someone shares documents with you in SENTRA, they appear here.</small></div>`;
-    else {
-      const groups = {};
-      list.forEach(f => { const o = (f.owners && f.owners[0]) || {}; const k = o.emailAddress || 'unknown'; (groups[k] = groups[k] || { name: o.displayName || k, items: [] }).items.push(f); });
-      body = Object.values(groups).map(g => `<div class="headrow" style="margin-top:6px"><h3 style="font-size:16.5px">From ${esc(g.name)}</h3></div>
-        <div class="list">${g.items.map(f => f.mimeType === FOLDER
-          ? `<div class="file secrow" data-shared-open="${f.id}">${catIcon(f.name).html}<div class="meta"><div class="t">${esc(f.name === 'SENTRA' ? 'Everything' : f.name)}</div><div class="s"><span class="acc ${accessOf(f)}">${LEVELS[accessOf(f)].label}</span></div></div><span class="chev">${ico('right')}</span></div>`
-          : fileRow({ ...f, _sec: 'shared' })).join('')}</div>`).join('');
-    }
+    const groups = S.sharedGroups || [];
+    if (!token() && !groups.length) body = '<div class="empty">Connect to Google Drive to see what others shared with you.</div>';
+    else if (!groups.length) body = `<div class="empty">Nothing has been shared with you yet.<br><small>When a friend shares documents with you in SENTRA, they appear here, organised by category.</small></div>`;
+    else body = groups.map(g => `<div class="headrow fromrow"><span class="av sm">${esc((g.name || '?')[0].toUpperCase())}</span><h3>From ${esc(g.name)}</h3></div>${sharedCards(g.cats)}`).join('<div style="height:18px"></div>');
   } else {
     const list = people(), info = friendInfo(), owner = isOwnerOfApp();
     body = `<button class="bigbtn wide" data-act="addfriend">${ico('plus')} Add a friend</button>
