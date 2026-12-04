@@ -368,13 +368,30 @@ button.lockbadge{border:0;cursor:pointer}
 .dhead{display:flex;align-items:center;gap:10px;margin-bottom:6px}
 .dhead b{flex:1;color:var(--text);font-size:15.5px}
 .dlink{color:var(--blue);font-weight:600;font-size:14px;padding:6px 4px}
-.drow{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:8px 2px}
+.drow{position:relative;width:100%;text-align:left;display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding:9px 4px;border-radius:0;transition:background .2s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.drow:active{background:var(--accent-soft)}
 .drow .dv{flex:1;min-width:0;display:flex;flex-direction:column}
 .drow small{color:var(--muted);font-size:12px}
-.drow b{color:var(--text);font-weight:600;font-size:15.5px;word-break:break-word;user-select:text;-webkit-user-select:text}
-.dcopy{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;color:var(--blue);background:var(--accent-soft);flex:none}
-.dcopy svg{width:19px;height:19px}
-.dcopy:active{transform:scale(.94)}
+.drow b{color:var(--text);font-weight:600;font-size:15.5px;word-break:break-word}
+.dcopy{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;color:var(--blue);background:var(--accent-soft);flex:none;transition:opacity .2s}
+.dcopy svg{width:18px;height:18px}
+.dok{position:absolute;right:4px;top:50%;transform:translateY(-50%);background:var(--green,#1f9d6b);color:#fff;font-weight:650;font-size:13px;padding:8px 12px;border-radius:11px;opacity:0;pointer-events:none;transition:opacity .2s}
+.drow.copied{background:rgba(31,157,107,.10)}
+.drow.copied .dok{opacity:1} .drow.copied .dcopy{opacity:0}
+.dadd{display:flex;align-items:center;gap:8px;width:100%;color:var(--blue);font-weight:650;font-size:14.5px;padding:12px 4px 8px;border-top:1px solid var(--line)}
+.dadd svg{width:18px;height:18px}
+.sheet .dadd{border:1px dashed var(--line);border-radius:14px;justify-content:center;margin:4px 6px 0;width:calc(100% - 12px);padding:12px}
+.erows{display:flex;flex-direction:column;gap:10px;margin:0 6px}
+.erow{display:flex;flex-direction:column;gap:4px}
+.erow .el{border:0;background:transparent;color:var(--muted);font-size:13px;padding:2px 4px;outline:0;width:100%}
+.erow .el:focus{color:var(--text);background:var(--bg);border-radius:8px}
+.erow .ev{display:flex;gap:8px;align-items:center}
+.erow .ev input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px 14px;outline:0;color:var(--text);font-size:16px}
+.erow .ev input:focus{border-color:var(--blue)}
+.ex{width:40px;height:44px;border-radius:12px;display:grid;place-items:center;color:var(--muted);flex:none}
+.ex svg{width:17px;height:17px}
+.ex:active{color:var(--danger);background:rgba(220,82,82,.10)}
+.dremove{display:block;width:100%;margin-top:12px;color:var(--danger);font-weight:650;padding:12px}
 .field select{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:13px 14px;outline:0;width:100%;color:var(--text);-webkit-appearance:none;appearance:none}
 .field label{font-size:13px;color:var(--muted);margin-left:2px}
 .xrow{display:flex;align-items:center;gap:12px;margin:0 6px 8px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--bg)}
@@ -458,3 +475,13 @@ body.has-ib .topbar{padding-top:calc(var(--safe-t) + 110px)}
 .nbadge{margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;font-size:11px;font-weight:700;display:inline-grid;place-items:center}
 .bnav button{position:relative}
 .ndot{position:absolute;top:6px;right:calc(50% - 18px);width:9px;height:9px;border-radius:50%;background:var(--danger);box-shadow:0 0 0 2px var(--card)}
+/* folders inside categories */
+.list.folders{margin-bottom:12px}
+.file .ic.fold{background:rgba(232,176,58,.16);color:#c98a12}
+.file .ic.fold svg{width:26px;height:26px}
+.badge svg{width:11px;height:11px;vertical-align:-1px;margin-right:3px}
+.crumb{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;margin:2px 4px 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.crumb svg{width:15px;height:15px;flex:none}
+.opt.sub{font-size:15px}
+.opt.sub .oi{color:#c98a12}
+.opt.here{opacity:.55}

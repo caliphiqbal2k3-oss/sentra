@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -208,12 +208,12 @@ async function cacheGet(file) {
   try { return new Blob([await open(rec)], { type: rec.mime }); } catch { return null; }
 }
 async function saveListing() {
-  const data = enc.encode(JSON.stringify({ sections: S.sections, files: S.files, at: Date.now() }));
+  const data = enc.encode(JSON.stringify({ sections: S.sections, folders: S.folders, files: S.files, at: Date.now() }));
   await idbPut('meta', 'listing', await seal(data));
 }
 async function loadListing() {
   const rec = await idbGet('meta', 'listing'); if (!rec) return false;
-  try { const j = JSON.parse(dec.decode(await open(rec))); S.sections = j.sections; S.files = j.files; S.listedAt = j.at; return true; } catch { return false; }
+  try { const j = JSON.parse(dec.decode(await open(rec))); S.sections = j.sections; S.folders = j.folders || []; S.files = {}; for (const [k, l] of Object.entries(j.files || {})) S.files[k] = l.filter(f => f.mimeType !== FOLDER); S.listedAt = j.at; return true; } catch { return false; }
 }
 
 /* ------------------------------------------------------------------ state */
@@ -319,7 +319,7 @@ async function ensureRoot() {
     id = (await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'SENTRA', mimeType: FOLDER, parents: ['root'] })).id;
     for (const n of CFG.defaultSections) await driveJSON(`${API}/files?fields=id`, 'POST', { name: n, mimeType: FOLDER, parents: [id] });
   }
-  if (id !== ROOT_ID) { S.sections = []; S.files = {}; }
+  if (id !== ROOT_ID) { S.sections = []; S.folders = []; S.files = {}; }
   ROOT_ID = id;
   localStorage.setItem(LS.root, JSON.stringify({ id, email }));
 }
@@ -334,8 +334,18 @@ async function refreshAll(silent = false) {
     S.sections = children.filter(c => c.mimeType === FOLDER).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1' }));
     try { S.rootViewOnly = ((await (await gfetch(`${API}/files/${ROOT_ID}?fields=properties`)).json()).properties || {}).sentraViewOnly === '1'; } catch {}
     const loose = children.filter(c => c.mimeType !== FOLDER);
-    const files = {};
-    await Promise.all(S.sections.map(async s => { files[s.id] = await listChildren(s.id); }));
+    const files = {}, folders = [];
+    // categories can hold folders, and folders can hold folders (up to 4 levels)
+    const walk = async (id, depth) => {
+      const kids = await listChildren(id);
+      files[id] = kids.filter(k => k.mimeType !== FOLDER);
+      if (depth >= 4) return;
+      const subs = kids.filter(k => k.mimeType === FOLDER);
+      subs.forEach(k => folders.push({ id: k.id, name: k.name, parent: id, shared: !!k.shared, viewOnly: (k.properties || {}).sentraViewOnly === '1' }));
+      await Promise.all(subs.map(k => walk(k.id, depth + 1)));
+    };
+    await Promise.all(S.sections.map(s => walk(s.id, 1)));
+    S.folders = folders;
     if (loose.length) files[ROOT_ID] = loose;
     S.files = files; S.listedAt = Date.now();
     await saveListing();
@@ -381,7 +391,7 @@ async function driveJSON(url, method, body) {
   const r = await gfetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return r.status === 204 ? null : r.json();
 }
-const createFolder = (name) => driveJSON(`${API}/files?fields=id,name`, 'POST', { name, mimeType: FOLDER, parents: [ROOT_ID] });
+const createFolder = (name, parent = ROOT_ID) => driveJSON(`${API}/files?fields=id,name`, 'POST', { name, mimeType: FOLDER, parents: [parent] });
 const renameItem = (id, name) => driveJSON(`${API}/files/${id}?fields=${FIELDS}`, 'PATCH', { name });
 const trashItem = (id) => driveJSON(`${API}/files/${id}?fields=id`, 'PATCH', { trashed: true });
 const moveItem = (f, to) => driveJSON(`${API}/files/${f.id}?addParents=${to}&removeParents=${(f.parents || []).join(',')}&fields=${FIELDS}`, 'PATCH', {});
@@ -605,6 +615,7 @@ const LOCK_BG = `<svg class="lockbg top" viewBox="0 0 400 260" preserveAspectRat
   <path d="M0 175 C 100 150, 200 185, 300 170 S 380 150, 400 150" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="1"/>
 </svg>`;
 function renderLock() {
+  lastAppHtml = '';
   const p = pinState();
   const mode = p ? 'enter' : 'create';
   let entered = '', first = null, busy = false;
@@ -709,6 +720,7 @@ function sheet(html, onAction) {
   return bd;
 }
 function closeSheet() { $('#sheet-root').innerHTML = ''; }
+const sheetEl = () => $('#sheet-root .backdrop');
 function ask(title, { value = '', placeholder = '', ok = 'Save', sub = '' } = {}) {
   return new Promise(res => {
     const bd = sheet(`<h3>${esc(title)}</h3>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}
@@ -730,15 +742,29 @@ function confirmBox(title, text, okLabel = 'Delete') {
 }
 function pickSection(title, excludeId) {
   return new Promise(res => {
-    const opts = S.sections.filter(s => s.id !== excludeId).map(s => `<button class="opt" data-a="s" data-id="${s.id}">${catIcon(s.name).html}${esc(s.name)}</button>`).join('');
+    const tree = (id, depth) => subFolders(id).map(f => (f.id === excludeId ? '' : `<button class="opt sub" data-a="s" data-id="${f.id}" style="padding-left:${14 + depth * 22}px"><span class="oi">${ico('folder')}</span>${esc(f.name)}</button>`) + tree(f.id, depth + 1)).join('');
+    const opts = S.sections.map(s => (s.id === excludeId ? `<div class="opt here">${catIcon(s.name).html}${esc(s.name)}<span class="v">here now</span></div>` : `<button class="opt" data-a="s" data-id="${s.id}">${catIcon(s.name).html}${esc(s.name)}</button>`) + tree(s.id, 1)).join('');
     const bd = sheet(`<h3>${esc(title)}</h3>${opts}`, (a, b) => { if (a === 's') { closeSheet(); res(b.dataset.id); } });
     bd.addEventListener('click', e => { if (e.target === bd) res(null); });
   });
 }
 
 /* ------------------------------------------------------------------ rendering */
+// Screens are only redrawn when something changed, and never while a finger is on the screen
+// (a redraw under the finger swallows the tap, which made buttons feel unclickable).
+let lastAppHtml = '', pointerDown = false, renderQueued = false;
+Object.defineProperty(window, 'APP_SCREEN', { set(h) {
+  const app = $('#app');
+  if (h === lastAppHtml && app.firstElementChild && app.firstElementChild.classList.contains('screen')) return;
+  lastAppHtml = h; app.innerHTML = h;
+} });
+document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+const pointerUp = () => { pointerDown = false; if (renderQueued) { renderQueued = false; setTimeout(render, 350); } };
+document.addEventListener('pointerup', pointerUp, true);
+document.addEventListener('pointercancel', pointerUp, true);
 function render() {
   if (!AES) return;
+  if (pointerDown) { renderQueued = true; return; }
   const r = S.route;
   const y = window.scrollY;
   if (r.name === 'home') renderHome();
@@ -779,8 +805,14 @@ function signInBanner() {
   const first = !localStorage.getItem(LS.consented);
   return `<div class="banner"><span class="grow"><b>${first ? 'Connect your Google Drive' : 'Reconnect to Google Drive'}</b><br><small>${first ? 'SENTRA keeps your documents in your own Drive.' : 'Google asks SENTRA to sign in again from time to time.'}</small></span><button data-act="signin">${first ? 'Connect' : 'Reconnect'}</button></div>`;
 }
+const folderById = (id) => (S.folders || []).find(x => x.id === id);
+const subFolders = (id) => (S.folders || []).filter(x => x.parent === id).sort((a, b) => a.name.localeCompare(b.name));
+function topSec(id) { let f = folderById(id), n = 0; while (f && n++ < 8) { id = f.parent; f = folderById(id); } return id; }
+function folderPath(id) { const out = []; let f = folderById(id), n = 0; while (f && n++ < 8) { out.unshift(f.name); id = f.parent; f = folderById(id); } return [sectionName(id), ...out].filter(Boolean).join(' › '); }
+function countDocs(id) { return (S.files[id] || []).length + subFolders(id).reduce((t, f) => t + countDocs(f.id), 0); }
+function allFolderIds(id) { return [id, ...subFolders(id).flatMap(f => allFolderIds(f.id))]; }
 function allFiles() { return Object.entries(S.files).flatMap(([fid, list]) => list.map(f => ({ ...f, _sec: fid }))); }
-function sectionName(id) { if (S.sharedNames && S.sharedNames[id]) return S.sharedNames[id]; return ROOT_ID && id === ROOT_ID ? 'Unsorted' : (S.sections.find(s => s.id === id) || {}).name || ''; }
+function sectionName(id) { if (S.sharedNames && S.sharedNames[id]) return S.sharedNames[id]; return ROOT_ID && id === ROOT_ID ? 'Unsorted' : (S.sections.find(s => s.id === id) || folderById(id) || {}).name || ''; }
 
 function thumbBox(f, cls) {
   return `<div class="${cls}" ${canThumb(f) ? `data-thumb="${f.id}"` : ''}>${THUMBS.has(f.id) ? `<img src="${THUMBS.get(f.id)}" alt="">` : fileIcon(f)}</div>`;
@@ -788,7 +820,7 @@ function thumbBox(f, cls) {
 const selBox = (f) => S.sel ? `<span class="selbox ${S.sel.has(f.id) ? 'on' : ''}">${ico('check')}</span>` : '';
 function fileRow(f, showSection = false) {
   const off = S.offlineIds.has(f.id);
-  const bits = [showSection ? esc(sectionName(f._sec)) : '', esc(typeLabel(f)), fmtSize(f.size), fmtDate(f.modifiedTime)].filter(Boolean).join(' · ');
+  const bits = [showSection ? esc(folderPath(f._sec)) : '', esc(typeLabel(f)), fmtSize(f.size), fmtDate(f.modifiedTime)].filter(Boolean).join(' · ');
   return `<div class="file ${S.sel && S.sel.has(f.id) ? 'picked' : ''}" data-open="${f.id}">
     ${selBox(f)}${thumbBox(f, 'ic')}
     <div class="meta"><div class="t">${esc(f.name)}</div>
@@ -862,7 +894,7 @@ function renderHome() {
   } else {
     const loose = (S.files[ROOT_ID] || []).length;
     const hv = view('homeView', 'grid');
-    const items = S.sections.map(s => ({ id: s.id, name: s.name, n: (S.files[s.id] || []).length, shared: s.shared }));
+    const items = S.sections.map(s => ({ id: s.id, name: s.name, n: countDocs(s.id), shared: s.shared }));
     if (loose) items.push({ id: ROOT_ID, name: 'Unsorted', n: loose });
     const head = `<div class="headrow"><h3>Categories</h3>${viewToggle('homeView', hv)}</div>`;
     if (hv === 'list') {
@@ -885,7 +917,7 @@ function renderHome() {
         <button class="sec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm" style="color:var(--muted)">New category</span></button></div>`;
     }
   }
-  $('#app').innerHTML = `<div class="screen">
+  APP_SCREEN = `<div class="screen">
     <div class="topbar homebar"><div class="brandmark"><img src="icons/emblem-128.png?v=${VERSION}" alt=""><span>SENTRA</span></div>
       <button class="iconbtn" data-act="focussearch" aria-label="Search">${ico('search')}</button>
       <button class="iconbtn" data-act="refresh" aria-label="Refresh">${ico('refresh')}</button></div>
@@ -929,16 +961,21 @@ function renderSection(id) {
   const chips = all.length ? `<div class="chips">${FILTERS.filter(([k]) => k === 'all' || present.has(k)).map(([k, l, ic]) =>
     `<button class="chip ${filt === k ? 'on' : ''}" data-filter="${k}">${ic ? ico(ic) : ''}${l}</button>`).join('')}</div>
     <div class="tools"><button class="sortbtn" data-act="sort">Sort by: <b>${sortLabel}</b>${ico('down')}</button>${viewToggle('innerView', iv)}</div>` : '';
-  const listHtml = loadingShared ? '<div class="spinner"></div>' : !all.length ? `<div class="empty">No documents here yet.${shr ? '' : '<br>Tap <b>＋</b> to add one.'}</div>`
+  const subs = shr || S.sel ? [] : subFolders(id);
+  const inFolder = !shr && !!folderById(id);
+  const foldersHtml = subs.length ? `<div class="list folders">${subs.map(fd => { const n = countDocs(fd.id), k = subFolders(fd.id).length; return `<div class="file folderrow" data-sec-open="${fd.id}"><span class="ic fold">${ico('folder')}</span>
+      <div class="meta"><div class="t">${esc(fd.name)}</div><div class="s"><span>${n} document${n === 1 ? '' : 's'}${k ? ` · ${k} folder${k === 1 ? '' : 's'}` : ''}</span>${fd.shared ? `<span class="badge">${ico('users')}Shared</span>` : ''}</div></div>
+      <button class="more" data-fmore="${fd.id}" aria-label="Folder options">${ico('more')}</button></div>`; }).join('')}</div>` : '';
+  const listHtml = loadingShared ? '<div class="spinner"></div>' : !all.length ? (subs.length ? '' : `<div class="empty">No documents here yet.${shr ? '' : '<br>Tap <b>＋</b> to add a document or a folder.'}</div>`)
     : iv === 'grid' ? `<div class="fgrid">${files.map(fileCard).join('')}</div>` : `<div class="list">${files.map(f => fileRow(f)).join('')}</div>`;
-  $('#app').innerHTML = `<div class="screen">
+  APP_SCREEN = `<div class="screen">
     ${S.sel ? `<div class="topbar selbar"><button class="txtbtn" data-act="selcancel">Cancel</button><h2>${S.sel.size ? S.sel.size + ' selected' : 'Select documents'}</h2>
       <button class="txtbtn" data-act="selall" data-ids="${files.map(f => f.id).join(',')}">${files.length && files.every(f => S.sel.has(f.id)) ? 'Select none' : 'Select all'}</button></div>`
     : `<div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>${esc(name)}</h2>
       ${all.length && !shr ? `<button class="iconbtn" data-act="selstart" aria-label="Select documents">${ico('checks')}</button>` : ''}
-      ${isRoot ? '' : `<button class="iconbtn" data-act="secmenu" aria-label="Category options">${ico('more')}</button>`}</div>`}
+      ${isRoot ? '' : `<button class="iconbtn" data-act="secmenu" aria-label="${inFolder ? 'Folder' : 'Category'} options">${ico('more')}</button>`}</div>`}
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}${shr ? `<div class="status"><span class="dot ok">${ico('users')}</span>Shared by ${esc(((folder.owners || [])[0] || {}).displayName || 'someone')} · <span class="acc ${catAccess(folder)}">${accLabel(catAccess(folder))}</span></div>` : statusLine()}
-      ${chips}${listHtml}
+      ${inFolder ? `<div class="crumb">${ico('folder')}${esc(folderPath(id))}</div>` : ''}${foldersHtml}${chips}${listHtml}
     </div>
     ${S.sel ? `<nav class="selactions">${[['share', 'users', 'Share'], ['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
       `<button class="${a === 'delete' ? 'danger' : ''}" data-bulk="${a}" ${S.sel.size ? '' : 'disabled'}>${ico(ic)}<span>${l}</span></button>`).join('')}</nav>`
@@ -951,7 +988,7 @@ function renderSettings() {
   const laLabel = la === 0 ? 'Immediately' : la / 60000 + ' min';
   const theme = localStorage.getItem(LS.theme) || 'system';
   const opt = (act, icon, label, v = '', cls = '') => `<button class="opt ${cls}" data-act="${act}"><span class="oi">${ico(icon)}</span>${label}${v ? `<span class="v">${v}</span>` : ''}</button>`;
-  $('#app').innerHTML = `<div class="screen">
+  APP_SCREEN = `<div class="screen">
     <div class="topbar"><h2 style="font-size:24px">Settings</h2></div>
     <div class="content settings">${updateBanner()}
       ${user ? `<div class="account"><span class="av">${esc((user.name || user.email || '?')[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(user.name || '')}</div><div class="em">${esc(user.email || '')}</div></div></div>` : ''}
@@ -987,10 +1024,11 @@ async function openFile(f) {
       if (b.dataset.v === 'share') blob ? shareBlob(blob, f.name) : toast('Still loading…');
       if (b.dataset.v === 'more') fileMenu(f);
       if (b.dataset.v === 'read') readFlow(f, saved);
-      if (b.dataset.v === 'details') { const d = readProps(f); editDetails(f, d.type || 'other', { ...d.fields }, d.extras, saved); }
+      if (b.dataset.v === 'details') editDetails(f, readProps(f).type || 'other', detailRows(f), [], saved);
+      if (b.dataset.v === 'adddetail') addDetailSheet(f);
       if (b.dataset.v === 'alltext') allTextSheet(f, saved);
     }
-    const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy);
+    const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy, cp.classList.contains('drow') ? cp : null);
     if (e.target.tagName === 'IMG') e.target.classList.toggle('zoom');
   });
   const body = $('.vbody', v);
@@ -1087,7 +1125,7 @@ function fileMenu(f) {
           const u = a === 'move' ? await moveItem(f, to) : await copyItem(f, to);
           if (a === 'move') removeFile(f._sec, f.id);
           (S.files[to] = S.files[to] || []).push(u); sortFiles(to); await saveListing();
-          toast(a === 'move' ? `Moved to ${sectionName(to)}` : `Copied to ${sectionName(to)}`); closeViewer(); return render();
+          toast(a === 'move' ? `Moved to ${folderPath(to)}` : `Copied to ${folderPath(to)}`); closeViewer(); return render();
         }
         if (a === 'delete') {
           if (!await confirmBox('Delete this document?', `“${f.name}” will go to your Google Drive Bin. You can restore it from there for 30 days.`)) return;
@@ -1122,22 +1160,39 @@ function handleErr(e) {
 
 function sectionMenu(id) {
   const name = sectionName(id);
-  sheet(`<h3>${esc(name)}</h3>
-    <button class="opt" data-a="share"><span class="oi">${ico('users')}</span>Share category…</button>
-    <button class="opt" data-a="rename"><span class="oi">${ico('edit')}</span>Rename category</button>
-    <button class="opt danger" data-a="delete"><span class="oi">${ico('trash')}</span>Delete category</button>`,
+  const fd = folderById(id), word = fd ? 'folder' : 'category';
+  sheet(`<h3>${esc(name)}</h3>${fd ? `<p class="sub">${esc(folderPath(id))}</p>` : ''}
+    <button class="opt" data-a="share"><span class="oi">${ico('users')}</span>Share ${word}…</button>
+    <button class="opt" data-a="rename"><span class="oi">${ico('edit')}</span>Rename ${word}</button>
+    ${fd ? `<button class="opt" data-a="moveto"><span class="oi">${ico('move')}</span>Move folder…</button>` : ''}
+    <button class="opt danger" data-a="delete"><span class="oi">${ico('trash')}</span>Delete ${word}</button>`,
     async (a) => {
       closeSheet();
       try {
-        if (a === 'share') { const sec = S.sections.find(x => x.id === id) || {}; return shareSheet({ item: { id, name, mimeType: FOLDER, properties: sec.viewOnly ? { sentraViewOnly: '1' } : {} } }); }
+        if (a === 'share') { const sec = S.sections.find(x => x.id === id) || fd || {}; return shareSheet({ item: { id, name, mimeType: FOLDER, properties: sec.viewOnly ? { sentraViewOnly: '1' } : {} } }); }
         if (a === 'rename') {
-          const n = await ask('Rename category', { value: name }); if (!n || n === name) return;
-          await renameItem(id, n); S.sections.find(s => s.id === id).name = n; S.sections.sort((x, y) => x.name.localeCompare(y.name)); await saveListing(); toast('Renamed'); render();
+          const n = await ask(`Rename ${word}`, { value: name }); if (!n || n === name) return;
+          await renameItem(id, n);
+          if (fd) fd.name = n; else { S.sections.find(s => s.id === id).name = n; S.sections.sort((x, y) => x.name.localeCompare(y.name)); }
+          await saveListing(); toast('Renamed'); render();
+        }
+        if (a === 'moveto') {
+          const inside = new Set(allFolderIds(id));
+          const to = await pickSection('Move folder to…', fd.parent); if (!to) return;
+          if (inside.has(to)) return toast("A folder can't go inside itself");
+          await driveJSON(`${API}/files/${id}?addParents=${to}&removeParents=${fd.parent}&fields=id`, 'PATCH', {});
+          fd.parent = to; await saveListing(); toast(`Moved to ${folderPath(to)}`); render();
         }
         if (a === 'delete') {
-          const count = (S.files[id] || []).length;
-          if (!await confirmBox(`Delete “${name}”?`, count ? `This section has ${count} documents. The section and its documents will go to your Google Drive Bin (restorable for 30 days).` : 'The empty section will go to your Google Drive Bin.')) return;
-          await trashItem(id); S.sections = S.sections.filter(s => s.id !== id); delete S.files[id]; await saveListing();
+          const count = countDocs(id), subs = allFolderIds(id).length - 1;
+          const what = [count ? `${count} document${count === 1 ? '' : 's'}` : '', subs ? `${subs} folder${subs === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+          if (!await confirmBox(`Delete “${name}”?`, what ? `This ${word} has ${what}. Everything in it will go to your Google Drive Bin (restorable for 30 days).` : `The empty ${word} will go to your Google Drive Bin.`)) return;
+          await trashItem(id);
+          const gone = new Set(allFolderIds(id));
+          gone.forEach(x => delete S.files[x]);
+          S.folders = (S.folders || []).filter(x => !gone.has(x.id));
+          if (fd) { await saveListing(); toast('Folder deleted'); if (S.route.id === id || gone.has(S.route.id)) return go({ name: 'section', id: fd.parent }); return render(); }
+          S.sections = S.sections.filter(s => s.id !== id); await saveListing();
           S.route = { name: 'home' }; toast('Category deleted'); render();
         }
       } catch (e) { handleErr(e); }
@@ -1148,8 +1203,18 @@ function addFlow(sectionId) {
   sheet(`<h3>Add to ${esc(sectionName(sectionId) || 'SENTRA')}</h3><p class="sub">It will be saved in your Google Drive.</p>
     <button class="opt" data-a="cam"><span class="oi">${ico('camera')}</span>Take a photo</button>
     <button class="opt" data-a="gal"><span class="oi">${ico('image')}</span>Choose from photos</button>
-    <button class="opt" data-a="file"><span class="oi">${ico('pdf')}</span>Choose a PDF or file</button>`,
-    (a) => {
+    <button class="opt" data-a="file"><span class="oi">${ico('pdf')}</span>Choose a PDF or file</button>
+    ${sectionId && sectionId !== ROOT_ID && !String(sectionId).startsWith('v:') && (S.sections.some(s => s.id === sectionId) || folderById(sectionId)) ? `<button class="opt" data-a="newfolder"><span class="oi">${ico('folder')}</span>New folder</button>` : ''}`,
+    async (a) => {
+      if (a === 'newfolder') {
+        closeSheet();
+        const n = await ask('New folder', { placeholder: 'e.g. Semester 1', ok: 'Create', sub: `Inside ${folderPath(sectionId)}` }); if (!n) return;
+        try {
+          const f = await createFolder(n, sectionId);
+          (S.folders = S.folders || []).push({ id: f.id, name: f.name, parent: sectionId }); S.files[f.id] = [];
+          await saveListing(); toast('Folder created'); return render();
+        } catch (e) { return handleErr(e); }
+      }
       const inp = document.createElement('input'); inp.type = 'file';
       if (a === 'cam') { inp.accept = 'image/*'; inp.capture = 'environment'; }
       if (a === 'gal') { inp.accept = 'image/*'; inp.multiple = true; }
@@ -1205,7 +1270,7 @@ document.addEventListener('click', async (e) => {
   const stb = e.target.closest('[data-stab]');
   if (stb) { S.route = { name: 'shared', tab: stb.dataset.stab }; if (stb.dataset.stab === 'people' && !S._peopleChecked && token()) { S._peopleChecked = true; discoverPeople().then(render).catch(() => {}); } return render(); }
   const ac = e.target.closest('[data-accept]');
-  if (ac) return acceptRequest(ac.dataset.accept);
+  if (ac) { if (ac.disabled) return; ac.disabled = true; ac.textContent = 'Adding…'; return acceptRequest(ac.dataset.accept); }
   const ig = e.target.closest('[data-ignore]');
   if (ig) { const r = friendRequests().find(x => x.id === ig.dataset.ignore); if (r) ignoreRequest(r); return; }
   const pr = e.target.closest('[data-person]');
@@ -1216,6 +1281,8 @@ document.addEventListener('click', async (e) => {
   if (sti) { const it = ((S.friendItems || {})[S.route.email] || []).find(x => x.id === sti.dataset.stopit); if (!it) return; sti.disabled = true; sti.textContent = '…'; try { await stopSharing(it, S.route.email); toast('Stopped sharing ✓'); } catch (er) { handleErr(er); } return loadFriend(S.route.email); }
   const sp = e.target.closest('[data-sharepick]');
   if (sp) return shareSheet({ email: S.route.email, pick: sp.dataset.sharepick });
+  const fm = e.target.closest('[data-fmore]');
+  if (fm) return sectionMenu(fm.dataset.fmore);
   const so = e.target.closest('[data-sec-open]');
   if (so) { history.pushState({ r: 1 }, ''); return go({ name: 'section', id: so.dataset.secOpen }); }
   const fc = e.target.closest('[data-filter]');
@@ -1276,6 +1343,7 @@ window.addEventListener('popstate', () => {
   if (S.sel) { S.sel = null; }
   if (S.route.name === 'friend') return go({ name: 'shared', tab: 'people' });
   if (S.route.name === 'section' && S.route.shared) return go({ name: 'shared', tab: 'withme' });
+  if (S.route.name === 'section' && folderById(S.route.id)) return go({ name: 'section', id: folderById(S.route.id).parent });
   if (S.route.name !== 'home') go({ name: 'home' });
 });
 window.addEventListener('scroll', () => { const t = $('.topbar'); t && t.classList.toggle('scrolled', window.scrollY > 4); }, { passive: true });
@@ -1305,47 +1373,58 @@ const DOC_TYPES = {
   emirates_id: { label: 'Emirates ID', fields: [['name', 'Name'], ['idno', 'ID number'], ['nat', 'Nationality'], ['dob', 'Date of birth'], ['sex', 'Sex'], ['issue', 'Issue date'], ['expiry', 'Expiry date'], ['cardno', 'Card number'], ['job', 'Occupation'], ['employer', 'Employer']] },
   cnic: { label: 'CNIC (Pakistan ID card)', fields: [['name', 'Name'], ['father', 'Father / Husband name'], ['idno', 'Identity number'], ['sex', 'Gender'], ['country', 'Country of stay'], ['dob', 'Date of birth'], ['issue', 'Date of issue'], ['expiry', 'Date of expiry']] },
   passport: { label: 'Passport', fields: [['surname', 'Surname'], ['given', 'Given names'], ['passno', 'Passport number'], ['nat', 'Nationality'], ['dob', 'Date of birth'], ['sex', 'Sex'], ['pob', 'Place of birth'], ['issue', 'Date of issue'], ['expiry', 'Date of expiry'], ['citizen', 'Citizenship / ID number'], ['authority', 'Issuing authority']] },
-  visa: { label: 'Residence visa / permit', fields: [['name', 'Name'], ['fileno', 'File / UID number'], ['idno', 'ID number'], ['passno', 'Passport number'], ['job', 'Profession'], ['sponsor', 'Sponsor / Employer'], ['issue', 'Issue date'], ['expiry', 'Expiry date']] },
+  visa: { label: 'Residence visa / permit', fields: [['name', 'Name'], ['idno', 'ID number'], ['fileno', 'File / UID number'], ['passno', 'Passport number'], ['job', 'Profession'], ['sponsor', 'Sponsor / Employer'], ['place', 'Place of issue'], ['issue', 'Issue date'], ['expiry', 'Expiry date']] },
   licence: { label: 'Driving licence', fields: [['name', 'Name'], ['licno', 'Licence number'], ['nat', 'Nationality'], ['dob', 'Date of birth'], ['issue', 'Issue date'], ['expiry', 'Expiry date'], ['tc', 'Traffic code number'], ['place', 'Place of issue']] },
+  student: { label: 'Student ID card', fields: [['name', 'Name'], ['studentid', 'Student ID'], ['faculty', 'Faculty'], ['program', 'Programme'], ['uni', 'University'], ['expiry', 'Valid until']] },
   dmc: { label: 'DMC / Marks sheet', fields: [['name', 'Name'], ['father', 'Father name'], ['roll', 'Roll number'], ['reg', 'Registration number'], ['board', 'Board'], ['exam', 'Examination'], ['year', 'Year / Session'], ['total', 'Total marks'], ['obtained', 'Marks obtained'], ['grade', 'Grade']] },
-  degree: { label: 'Degree / Transcript', fields: [['name', 'Name'], ['studentid', 'Student / Registration number'], ['program', 'Programme'], ['uni', 'University'], ['cgpa', 'CGPA / Grade'], ['year', 'Year completed']] },
+  degree: { label: 'Degree / Transcript', fields: [['name', 'Name'], ['studentid', 'Student / Registration number'], ['program', 'Programme'], ['faculty', 'Faculty'], ['uni', 'University'], ['cgpa', 'CGPA / Grade'], ['year', 'Year completed']] },
   certificate: { label: 'Certificate', fields: [['name', 'Name'], ['title', 'Certificate'], ['issuer', 'Issued by'], ['certno', 'Certificate number'], ['date', 'Date']] },
   birth: { label: 'Birth certificate / B-Form / FRC', fields: [['name', 'Name'], ['father', 'Father name'], ['mother', 'Mother name'], ['dob', 'Date of birth'], ['pob', 'Place of birth'], ['regno', 'Registration / ID number'], ['issue', 'Issue date']] },
   bank: { label: 'Bank document', fields: [['accname', 'Account name'], ['accno', 'Account number'], ['iban', 'IBAN'], ['bank', 'Bank'], ['branch', 'Branch'], ['swift', 'SWIFT / BIC'], ['date', 'Date']] },
+  insurance: { label: 'Insurance card', fields: [['name', 'Name'], ['memberid', 'Member / Card number'], ['policy', 'Policy number'], ['insurer', 'Insurance company'], ['network', 'Network / Plan'], ['expiry', 'Valid until']] },
   medical: { label: 'Medical report', fields: [['patient', 'Patient name'], ['mrn', 'Patient / MRN number'], ['hospital', 'Hospital / Lab'], ['doctor', 'Doctor'], ['date', 'Date'], ['test', 'Test / Diagnosis']] },
   ticket: { label: 'Ticket / Booking', fields: [['passenger', 'Passenger'], ['pnr', 'Booking reference / PNR'], ['flight', 'Flight'], ['from', 'From'], ['to', 'To'], ['date', 'Date'], ['ticketno', 'Ticket number']] },
   test: { label: 'Test score (PTE, IELTS…)', fields: [['name', 'Name'], ['testid', 'Test taker ID'], ['overall', 'Overall score'], ['date', 'Test date'], ['valid', 'Valid until']] },
   other: { label: 'Other document', fields: [] },
 };
+// words that introduce a value (English and Arabic)
 const LABELS = {
-  name: ['full name', 'name of holder', 'holder name', 'student name', 'candidate name', 'name'],
-  father: ["father's name", 'father name', 'father / husband name', 'father/husband name', 'father/husband', 'father'],
-  mother: ["mother's name", 'mother name', 'mother'],
+  name: ['full name', 'name of holder', 'holder name', 'student name', 'candidate name', 'name', 'الاسم', 'الإسم'],
+  father: ["father's name", 'father name', 'father / husband name', 'father/husband name', 'father/husband', 'father', 'اسم الأب', 'اسم الاب'],
+  mother: ["mother's name", 'mother name', 'mother', 'اسم الأم', 'اسم الام'],
   surname: ['surname'], given: ['given names', 'given name'],
-  idno: ['identity number', 'id number', 'identity no', 'id no', 'id card number', 'cnic no', 'cnic'],
-  nat: ['nationality'], dob: ['date of birth', 'birth date', 'd.o.b', 'dob'], sex: ['sex', 'gender'],
-  issue: ['date of issue', 'issue date', 'issuing date', 'issued on', 'date issued'],
-  expiry: ['date of expiry', 'expiry date', 'date of expiration', 'expiration date', 'expires on', 'expiry', 'valid until', 'valid till'],
-  cardno: ['card number', 'card no'], job: ['occupation', 'profession'], employer: ['employer'], sponsor: ['sponsor', 'employer'],
-  country: ['country of stay'], passno: ['passport number', 'passport no'], pob: ['place of birth'],
+  idno: ['identity number', 'id number', 'identity no', 'id no', 'id #', 'id card number', 'cnic no', 'cnic', 'رقم الهوية'],
+  nat: ['nationality', 'الجنسية'], dob: ['date of birth', 'birth date', 'd.o.b', 'dob', 'تاريخ الميلاد'], sex: ['sex', 'gender', 'الجنس'],
+  issue: ['date of issue', 'issue date', 'issuing date', 'issued on', 'date issued', 'تاريخ الإصدار', 'تاريخ الاصدار'],
+  expiry: ['date of expiry', 'expiry date', 'date of expiration', 'expiration date', 'expires on', 'expiry', 'valid until', 'valid till', 'valid thru', 'تاريخ الانتهاء', 'تاريخ الإنتهاء'],
+  cardno: ['card number', 'card no'], job: ['occupation', 'profession', 'المهنة'], employer: ['employer', 'صاحب العمل'], sponsor: ['sponsor', 'employer', 'الكفيل'],
+  country: ['country of stay'], passno: ['passport number', 'passport no', 'رقم الجواز'], pob: ['place of birth', 'مكان الميلاد'],
   citizen: ['citizenship number', 'citizenship no'], authority: ['issuing authority', 'authority'],
-  fileno: ['file number', 'file no', 'u.i.d no', 'uid no', 'uid'], licno: ['licence number', 'license number', 'licence no', 'license no'],
-  tc: ['t.c. no', 'tc no', 'traffic code'], place: ['place of issue'],
+  fileno: ['file number', 'file no', 'u.i.d no', 'uid no', 'uid', 'رقم الملف'], licno: ['licence number', 'license number', 'licence no', 'license no'],
+  tc: ['t.c. no', 'tc no', 'traffic code'], place: ['place of issue', 'جهة الإصدار'],
   roll: ['roll number', 'roll no'], reg: ['registration number', 'registration no', 'reg. no', 'reg no'],
   regno: ['registration number', 'registration no', 'certificate no', 'form no'], board: ['board'], exam: ['examination'],
   year: ['session', 'year'], total: ['total marks', 'maximum marks'], obtained: ['marks obtained', 'obtained marks', 'grand total', 'obtained'],
-  grade: ['grade', 'division'], studentid: ['student id', 'enrollment no', 'registration no', 'reg no', 'roll no'],
-  program: ['programme', 'program', 'degree'], uni: ['university'], cgpa: ['cgpa', 'gpa'],
-  title: ['certificate of'], issuer: ['issued by'], certno: ['certificate number', 'certificate no', 'serial no'], date: ['date'],
+  grade: ['grade', 'division'], studentid: ['student id no', 'student id', 'student no', 'student number', 'enrollment no', 'registration no', 'reg no', 'id no', 'الرقم الجامعي'],
+  faculty: ['faculty', 'college', 'الكلية'], program: ['programme', 'program', 'major', 'specialization', 'degree', 'التخصص'], uni: ['university', 'الجامعة'], cgpa: ['cgpa', 'gpa'],
+  title: ['certificate of'], issuer: ['issued by'], certno: ['certificate number', 'certificate no', 'serial no'], date: ['date', 'التاريخ'],
   accname: ['account title', 'account name', 'customer name', 'account holder'], accno: ['account number', 'account no', 'a/c no', 'acc no', 'account #'],
-  iban: ['iban'], bank: ['bank name'], branch: ['branch'], swift: ['swift code', 'swift', 'bic'],
+  iban: ['iban'], bank: ['bank name', 'bank'], branch: ['branch'], swift: ['swift code', 'swift', 'bic'],
+  memberid: ['member id', 'membership no', 'member no', 'insurance no', 'card no'], policy: ['policy number', 'policy no'], insurer: ['insurance company', 'insurer'], network: ['network', 'plan'],
   patient: ['patient name', 'patient'], mrn: ['mrn', 'patient id', 'mr no'], hospital: ['hospital', 'laboratory', 'clinic'],
   doctor: ['referred by', 'consultant', 'physician', 'doctor'], test: ['diagnosis', 'investigation', 'test name'],
   passenger: ['passenger name', 'name of passenger', 'passenger'], pnr: ['booking reference', 'booking ref', 'reservation code', 'pnr'],
   flight: ['flight'], from: ['departure', 'from'], to: ['arrival', 'destination', 'to'], ticketno: ['ticket number', 'ticket no', 'e-ticket'],
   testid: ['test taker id', 'candidate id', 'candidate number'], overall: ['overall score', 'overall band', 'overall'], valid: ['valid until', 'valid till'],
 };
-const titleCase = (s) => s.toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase());
+// a readable name for every key (used when a detail is found outside the document's usual list)
+const KEY_LABEL = {};
+Object.values(DOC_TYPES).forEach(t => t.fields.forEach(([k, l]) => { if (!KEY_LABEL[k]) KEY_LABEL[k] = l; }));
+Object.assign(KEY_LABEL, { idno: 'ID number', studentid: 'Student ID', expiry: 'Expiry date', name: 'Name' });
+const NAME_IN_LINE = new Set(['uni', 'bank', 'hospital', 'board', 'issuer', 'insurer']);
+const isArabic = (s) => /[؀-ۿ]/.test(s);
+const normDigits = (s) => s.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
+const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-'(])([a-z])/g, (m, a, c) => a + c.toUpperCase());
 const utf8len = (s) => new TextEncoder().encode(s).length;
 
 // --- MRZ (machine-readable lines on passports and ID cards) -------------------------------
@@ -1395,49 +1474,64 @@ const fmtEid = (s) => { const d = s.replace(/\D/g, ''); return d.length === 15 ?
 const DATE_RE = /\b(\d{1,2}[\/\-. ](?:\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\/\-. ]\d{2,4}|\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2})\b/ig;
 
 const ALL_SYNS = [...new Set(Object.values(LABELS).flat())].filter(x => x.length > 2).sort((a, b) => b.length - a.length);
-function cutAtLabel(rest) {
-  const low = rest.toLowerCase(); let cut = rest.length;
-  for (const syn of ALL_SYNS) {
-    let i = low.indexOf(syn);
-    while (i > 0) { if (/\s/.test(low[i - 1]) && !/[a-z]/.test(low[i + syn.length] || ' ')) { cut = Math.min(cut, i); break; } i = low.indexOf(syn, i + 1); }
+const DATE_KEYS = new Set(['dob', 'issue', 'expiry', 'date', 'valid']);
+function synAt(low, syn, from = 0) {
+  // finds a label as a whole word (Arabic labels need no word check)
+  let idx = low.indexOf(syn, from);
+  while (idx !== -1) {
+    if (isArabic(syn)) { if (!/[\u0600-\u06FF]/.test(low[idx + syn.length] || '')) return idx; idx = low.indexOf(syn, idx + 1); continue; }
+    const before = idx ? low[idx - 1] : ' ', after = low[idx + syn.length] || ' ';
+    if (!/[a-z0-9@._-]/.test(before) && !/[a-z]/.test(after) && !(after === '.' && /[a-z]/.test(low[idx + syn.length + 1] || ''))) return idx;
+    idx = low.indexOf(syn, idx + 1);
   }
+  return -1;
+}
+function cutAtLabel(rest) {
+  // stop a value where the next label on the same line starts ("01/02/2023 Expiry Date 31/01/2026")
+  const low = rest.toLowerCase(); let cut = rest.length;
+  for (const syn of ALL_SYNS) { const i = synAt(low, syn, 1); if (i > 0 && (isArabic(syn) || /\s/.test(low[i - 1]))) cut = Math.min(cut, i); }
   return rest.slice(0, cut);
 }
-const DATE_KEYS = new Set(['dob', 'issue', 'expiry', 'date', 'valid']);
-function labelValue(lines, syns) {
+const startsWithLabel = (line) => /^[^:]{2,32}:\s*\S/.test(line) || ALL_SYNS.some(s => synAt(line.toLowerCase(), s) === 0 && !isArabic(s));
+function cleanValue(v) {
+  v = v.replace(/^[\s:.\-–#\/|]+/, '').replace(/\s{2,}.*/, '').replace(/[,;:|]+$/, '').trim();
+  // a value must not start with another label ("Name: Khalifa" inside a student number)
+  const m = v.match(/^([A-Za-z][A-Za-z .'\/]{1,30}):\s*/); if (m && ALL_SYNS.some(s => m[1].toLowerCase().trim() === s)) return '';
+  if (ALL_SYNS.includes(v.toLowerCase())) return '';
+  return v;
+}
+function labelValue(lines, syns, key, startOnly) {
   for (let i = 0; i < lines.length; i++) {
     const L = lines[i], low = L.toLowerCase();
     for (const syn of syns) {
-      let idx = low.indexOf(syn);
-      while (idx !== -1) {
-        const before = idx ? low[idx - 1] : ' ', after = low[idx + syn.length] || ' ';
-        if (!/[a-z0-9]/.test(before) && !/[a-z]/.test(after)) break;
-        idx = low.indexOf(syn, idx + 1);
+      const idx = synAt(low, syn); if (idx === -1 || (startOnly && idx > 0 && !isArabic(syn))) continue;
+      let rest = L.slice(idx + syn.length);
+      if (!isArabic(syn)) rest = rest.split(/[؀-ۿ]/)[0];
+      rest = cleanValue(cutAtLabel(rest));
+      if (!rest && NAME_IN_LINE.has(key) && idx > 0) rest = cleanValue(L.split(/[؀-ۿ]/)[0]); // "Al Qasimia University"
+      if (!rest && lines[i + 1] && !startsWithLabel(lines[i + 1])) {
+        let nx = lines[i + 1]; if (!isArabic(syn)) nx = nx.split(/[؀-ۿ]/)[0];
+        rest = cleanValue(cutAtLabel(nx));
       }
-      if (idx === -1) continue;
-      let rest = L.slice(idx + syn.length).replace(/^[\s:.\-–#\/|]+/, '');
-      rest = rest.split(/[؀-ۿ]/)[0].trim();
-      if (rest.length < 2 && lines[i + 1]) {
-        const nx = lines[i + 1].split(/[؀-ۿ]/)[0].trim();
-        if (nx && !/:\s*$/.test(nx)) rest = nx;
-      }
-      rest = cutAtLabel(rest).replace(/\s{2,}.*/, '').replace(/[,;:]+$/, '').trim();
       if (rest && rest.length <= 70) return rest;
     }
   }
   return '';
 }
 function guessType(text, f) {
-  const t = text.toUpperCase(), n = ((f.name || '') + ' ' + sectionName(f._sec || '')).toLowerCase();
+  const t = normDigits(text).toUpperCase(), n = ((f.name || '') + ' ' + sectionName(f._sec || '')).toLowerCase();
   const T = (re) => re.test(t);
   if (T(/BIRTH CERTIFICATE|FAMILY REGISTRATION|B-FORM|CHILD REGISTRATION|\bCRC\b/)) return 'birth';
-  if (T(/\bP<[A-Z]{3}/) || T(/\bPASSPORT\b/) && !T(/RESIDEN|ENTRY PERMIT/)) return 'passport';
-  if (T(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/) && T(/IDENTITY|RESIDENT|ID CARD|EMIRATES/)) return 'emirates_id';
+  if (T(/\bP<[A-Z]{3}/) || T(/\bPASSPORT\b/) && !T(/RESIDEN|ENTRY PERMIT|VISA/)) return 'passport';
+  if (T(/STUDENT ID|STUDENT CARD|بطاقة طالب|UNIVERSITY ID|STUDENT NO/)) return 'student';
+  if (T(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/) && T(/RESIDENCE|إقامة|اقامة|ENTRY PERMIT/) && T(/SPONSOR|PROFESSION|FILE/)) return 'visa';
+  if (T(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/) && T(/IDENTITY|RESIDENT|ID CARD|EMIRATES|هوية|الإمارات/)) return 'emirates_id';
   if (T(/\d{5}-\d{7}-\d/) && T(/NATIONAL IDENTITY|IDENTITY CARD|PAKISTAN/)) return 'cnic';
   if (T(/DRIVING LICEN|DRIVER.?S LICEN/)) return 'licence';
   if (T(/RESIDENCE|ENTRY PERMIT|VISA/)) return 'visa';
+  if (T(/INSURANCE|POLICY NO|INSURED|MEMBER ID/)) return 'insurance';
   if (T(/MARKS|SECONDARY SCHOOL CERTIFICATE|INTERMEDIATE|MATRIC|\bSSC\b|\bHSSC\b|BOARD OF/)) return 'dmc';
-  if (T(/TRANSCRIPT|BACHELOR|MASTER OF|CGPA|DEGREE/)) return 'degree';
+  if (T(/TRANSCRIPT|BACHELOR OF|MASTER OF|CGPA|DEGREE/)) return 'degree';
   if (T(/\bPTE\b|IELTS|TOEFL|PEARSON/)) return 'test';
   if (T(/E-TICKET|BOARDING|ITINERARY|BOOKING REF|\bPNR\b|FLIGHT/)) return 'ticket';
   if (T(/\bIBAN\b|ACCOUNT STATEMENT|BANK|CHEQUE|ACCOUNT NO/)) return 'bank';
@@ -1448,40 +1542,75 @@ function guessType(text, f) {
   if (/travel/.test(n)) return 'ticket'; if (/uae|emirates/.test(n)) return 'emirates_id';
   return 'other';
 }
-function extractDetails(text, type) {
+function extractDetails(rawText, type) {
+  const text = normDigits(rawText);
   const lines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const flat = lines.join('\n');
   const mrz = parseMRZ(text);
   const fields = {};
-  for (const [k] of DOC_TYPES[type].fields) {
-    let v = '';
-    if (k === 'idno' && type === 'emirates_id') { const m = flat.match(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/); if (m) v = fmtEid(m[0]); }
-    if (k === 'idno' && type !== 'emirates_id') { const m = flat.match(/\b\d{5}-\d{7}-\d\b/); if (m) v = m[0]; }
-    if (k === 'regno' && !v) { const m = flat.match(/\b\d{5}-\d{7}-\d\b/); if (m) v = m[0]; }
-    if (k === 'iban') { const m = flat.toUpperCase().match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){10,30}\b/g) || []; v = m.find(ibanOk) || ''; if (v) v = v.replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim(); }
-    if (k === 'passno' && !v) { const m = flat.match(/\b[A-Z]{1,2}\d{6,8}\b/); if (m && type === 'passport') v = m[0]; }
+  const tidy = (k, v) => {
+    if (!v) return '';
+    if (DATE_KEYS.has(k)) { const dm = v.match(DATE_RE); if (dm) v = dm[0]; }
+    if (k === 'sex') { const sx = v.trim()[0].toUpperCase(); v = sx === 'M' ? 'Male' : sx === 'F' ? 'Female' : v; }
+    if (k === 'idno' && /784/.test(v)) v = fmtEid(v);
+    if (/^(name|surname|given|father|mother|patient|passenger|accname)$/.test(k) && v === v.toUpperCase() && !isArabic(v)) v = titleCase(v);
+    return v.slice(0, 80);
+  };
+  const special = (k) => {
+    if (k === 'idno') { const e = flat.match(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/); if (e) return fmtEid(e[0]); const c = flat.match(/\b\d{5}-\d{7}-\d\b/); if (c && type !== 'emirates_id') return c[0]; }
+    if (k === 'regno') { const c = flat.match(/\b\d{5}-\d{7}-\d\b/); if (c) return c[0]; }
+    if (k === 'iban') { const m = flat.toUpperCase().match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){10,30}\b/g) || []; const v = m.find(ibanOk); if (v) return v.replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim(); }
+    if (k === 'passno' && type === 'passport') { const m = flat.match(/\b[A-Z]{1,2}\d{6,8}\b/); if (m) return m[0]; }
+    if (k === 'fileno') { const m = flat.match(/\b\d{3}\/\d{4}\/\d{1,2}\/\d{3,7}\b/); if (m) return m[0]; }
+    if (k === 'email') { const m = flat.match(/[\w.+-]+@[\w-]+\.[\w.]+/); if (m) return m[0]; }
+    return '';
+  };
+  const find = (k) => {
+    let v = special(k);
     const labelFirst = k === 'nat' || k === 'name';
-    if (!v && labelFirst && LABELS[k]) v = labelValue(lines, LABELS[k]);
+    if (!v && labelFirst && LABELS[k]) v = labelValue(lines, LABELS[k], k);
     if (!v && mrz[k]) v = mrz[k];
-    if (!v && LABELS[k]) v = labelValue(lines, LABELS[k]);
-    if (v && DATE_KEYS.has(k)) { const dm = v.match(DATE_RE); if (dm) v = dm[0]; }
-    if (k === 'sex' && v) { const sx = v.trim()[0].toUpperCase(); v = sx === 'M' ? 'Male' : sx === 'F' ? 'Female' : v; }
-    if (k === 'idno' && type === 'emirates_id' && v) v = fmtEid(v);
-    if (/^(name|surname|given|father|mother|patient|passenger|accname)$/.test(k) && v && v === v.toUpperCase()) v = titleCase(v);
-    if (v) fields[k] = v.slice(0, 80);
-  }
+    if (!v && LABELS[k]) v = labelValue(lines, LABELS[k], k);
+    return tidy(k, v);
+  };
+  for (const [k] of DOC_TYPES[type].fields) { const v = find(k); if (v) fields[k] = v; }
+  // names of organisations usually sit on their own line ("Emirates NBD", "Daman Health Insurance")
+  const ORG = { bank: /\b(bank|nbd|hbl|adcb|fab|mashreq|meezan|ubl|alfalah)\b/i, insurer: /insurance|takaful/i, uni: /universit|college/i, hospital: /hospital|clinic|medical cent/i };
+  for (const [k] of DOC_TYPES[type].fields) if (!fields[k] && ORG[k]) { const l = lines.find(x => ORG[k].test(x) && !x.includes(':') && !/@/.test(x) && x.length <= 50 && !/statement|card|certificate/i.test(x)); if (l) fields[k] = l.split(/[\u0600-\u06FF]/)[0].trim() || l; }
+  // the person's own name, if the document mentions it but no "Name" label was found
+  const myName = (me().name || '').trim();
+  if (myName && !fields.name && DOC_TYPES[type].fields.some(([k]) => k === 'name') && flat.toLowerCase().includes(myName.toLowerCase())) fields.name = myName;
   if (mrz.idno && type === 'emirates_id' && !fields.idno) fields.idno = fmtEid(mrz.idno);
-  // anything else useful
+  // everything else useful, as extra details
   const used = new Set(Object.values(fields).map(v => v.replace(/\W/g, '').toLowerCase()));
-  const extras = []; const add = (label, value) => { const key = value.replace(/\W/g, '').toLowerCase(); if (key.length < 4 || [...used].some(u => u.includes(key))) return; used.add(key); extras.push([label, value]); };
+  const extras = [];
+  const add = (label, value) => {
+    value = (value || '').trim(); const key = value.replace(/\W/g, '').toLowerCase();
+    if (key.length < 2 || [...used].some(u => u && (u.includes(key) || key.includes(u)) && Math.min(u.length, key.length) >= 4)) return;
+    if (extras.some(([l]) => l.toLowerCase() === label.toLowerCase())) label = label + ' ' + (extras.filter(([l]) => l.startsWith(label)).length + 1);
+    used.add(key); extras.push([label, value.slice(0, 80)]);
+  };
+  const typeKeys = new Set(DOC_TYPES[type].fields.map(([k]) => k));
+  // known labels that this kind of document doesn't list (e.g. "ID NO" on a student card)
+  for (const k of Object.keys(LABELS)) {
+    if (typeKeys.has(k) || ['date', 'from', 'to', 'year', 'bank', 'board', 'plan', 'network', 'title'].includes(k)) continue;
+    const v = tidy(k, special(k) || labelValue(lines, LABELS[k], k, true));
+    if (v) add(KEY_LABEL[k] || titleCase(k), v);
+  }
+  // any other "Label: value" line
+  for (const L of lines) {
+    const m = L.split(/[؀-ۿ]/)[0].match(/^([A-Za-z][A-Za-z .'\/&()-]{1,30}?)\s*[:：]\s*(.{1,70})$/);
+    if (m) { const v = cleanValue(cutAtLabel(m[2])); if (v) add(titleCase(m[1].trim()), v); }
+  }
   (flat.toUpperCase().match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){10,30}\b/g) || []).filter(ibanOk).forEach(v => add('IBAN', v.replace(/\s/g, '')));
   (flat.match(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/g) || []).forEach(v => add('Emirates ID number', fmtEid(v)));
   (flat.match(/\b\d{5}-\d{7}-\d\b/g) || []).forEach(v => add('CNIC number', v));
-  (flat.match(DATE_RE) || []).forEach(v => add('Date', v));
   (flat.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) || []).forEach(v => add('Email', v));
   (flat.match(/(?:\+|00)\d[\d\s-]{8,15}\d/g) || []).forEach(v => add('Phone', v.trim()));
-  (flat.match(/\b\d[\d-]{5,}\d\b/g) || []).forEach(v => add('Number', v));
-  return { fields, extras: extras.slice(0, 14) };
+  lines.filter(l => /mark|total|score|obtained/i.test(l)).forEach(l => { const m = l.match(/\b(\d{1,4})\s*\/\s*(\d{2,4})\b/); if (m && !DATE_RE.test(m[0])) add('Marks', `${m[1]} / ${m[2]}`); DATE_RE.lastIndex = 0; });
+  (flat.match(DATE_RE) || []).forEach(v => add('Date', v));
+  (flat.match(/\b[A-Z]{0,3}\d[\d-]{5,}\d\b/g) || []).forEach(v => add('Number', v));
+  return { fields, extras: extras.slice(0, 16) };
 }
 
 // --- reading text with Google Drive -------------------------------------------------------
@@ -1533,40 +1662,94 @@ function readProps(f) {
   extras.sort((a, b) => a[0] - b[0]);
   return { type, fields, extras: extras.map(([, l, v]) => [l, v]) };
 }
+// one list of rows: {key, label, value}; key is set for the type's own fields
+function detailRows(f) {
+  const d = readProps(f); if (!d.type) return [];
+  const rows = DOC_TYPES[d.type].fields.filter(([k]) => d.fields[k]).map(([k, l]) => ({ key: k, label: l, value: d.fields[k] }));
+  return rows.concat(d.extras.map(([l, v]) => ({ label: l, value: v })));
+}
+const MAX_DETAILS = 28;
 function fitProp(k, v) { v = String(v); while (v && utf8len(k) + utf8len(v) > 124) v = v.slice(0, -1); return v; }
-async function saveDetails(f, type, fields, extras) {
-  const props = {};
-  for (const k of Object.keys(f.appProperties || {})) if (k === 'st' || k.startsWith('sf.') || /^sx\d+$/.test(k)) props[k] = null;
-  props.st = type;
-  for (const [k, v] of Object.entries(fields)) if (v && v.trim()) props['sf.' + k] = fitProp('sf.' + k, v.trim());
-  extras.slice(0, 15).forEach(([l, v], i) => { props['sx' + i] = fitProp('sx' + i, `${l.replace(/\|/g, '/')}|${v}`); });
+const detailKeys = (f) => Object.keys(f.appProperties || {}).filter(k => k === 'st' || k.startsWith('sf.') || /^sx\d+$/.test(k));
+async function patchProps(f, props) {
   const u = await driveJSON(`${API}/files/${f.id}?fields=${FIELDS}`, 'PATCH', { appProperties: props });
   replaceFile(f._sec, u); await saveListing();
   const out = { ...u, _sec: f._sec };
   if (VIEWER_HOOK && VIEWER_HOOK.id === f.id) VIEWER_HOOK.saved(out);
   return out;
 }
+async function saveRows(f, type, rows) {
+  const props = {};
+  for (const k of detailKeys(f)) props[k] = null;
+  props.st = type;
+  const own = new Map(DOC_TYPES[type].fields);
+  let x = 0, n = 0;
+  for (const r of rows) {
+    const label = (r.label || '').trim(), value = (r.value || '').trim();
+    if (!value || n >= MAX_DETAILS) continue;
+    const key = r.key && own.get(r.key) === label ? r.key : [...own].find(([, l]) => l.toLowerCase() === label.toLowerCase())?.[0];
+    if (key && !props['sf.' + key]) props['sf.' + key] = fitProp('sf.' + key, value);
+    else props['sx' + x] = fitProp('sx' + x, `${(label || 'Detail').replace(/\|/g, '/')}|${value}`), x++;
+    n++;
+  }
+  return patchProps(f, props);
+}
+async function saveDetails(f, type, fields, extras) {
+  const rows = DOC_TYPES[type].fields.map(([k, l]) => ({ key: k, label: l, value: fields[k] || '' })).concat(extras.map(([l, v]) => ({ label: l, value: v })));
+  return saveRows(f, type, rows);
+}
+async function removeDetails(f) {
+  const props = {}; for (const k of detailKeys(f)) props[k] = null;
+  const u = await patchProps(f, props);
+  S.ocr.delete(f.id); try { await idbDel('meta', 'ocr:' + f.id); } catch {}
+  return u;
+}
 const typeLabel = (f) => { const t = (f.appProperties || {}).st; return t && t !== 'other' && DOC_TYPES[t] ? DOC_TYPES[t].label.split(' (')[0].split(' / ')[0] : ''; };
 
 // --- details card (in the viewer) and sheets --------------------------------------------------
-function copyText(v) {
-  const done = () => toast('Copied ✓', 1400);
+function copyText(v, el) {
+  const done = () => {
+    if (el) { el.classList.add('copied'); clearTimeout(el._ct); el._ct = setTimeout(() => el.classList.remove('copied'), 1200); }
+    else toast('Copied ✓', 1400);
+  };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, () => fallbackCopy(v, done));
   else fallbackCopy(v, done);
 }
 function fallbackCopy(v, done) { const t = document.createElement('textarea'); t.value = v; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch {} t.remove(); }
-const drow = (label, value) => `<div class="drow"><div class="dv"><small>${esc(label)}</small><b>${esc(value)}</b></div><button class="dcopy" data-copy="${esc(value)}" aria-label="Copy ${esc(label)}">${ico('copy')}</button></div>`;
+const drow = (label, value) => `<button class="drow" data-copy="${esc(value)}" aria-label="Copy ${esc(label)}"><span class="dv"><small>${esc(label)}</small><b>${esc(value)}</b></span><span class="dcopy">${ico('copy')}</span><span class="dok">Copied ✓</span></button>`;
+const copyAllText = (f) => detailRows(f).map(r => `${r.label}: ${r.value}`).join('\n');
 function detailsCard(f) {
   const d = readProps(f);
   const canRead = ['img', 'pdf'].includes(kindOf(f)) || (f.mimeType || '') === 'application/vnd.google-apps.document';
-  if (!d.type) {
-    if (isShared(f) && !caps(f).canEdit) return '';
-    return canRead ? `<div class="dcard empty"><span class="dic">${ico('scan')}</span><div class="grow"><b>Read details from this document</b><small>Names, numbers and dates with copy buttons</small></div><button class="dbtn" data-v="read">Read</button></div>` : '';
-  }
   const ro = isShared(f) && !caps(f).canEdit;
-  const rows = DOC_TYPES[d.type].fields.filter(([k]) => d.fields[k]).map(([k, l]) => drow(l, d.fields[k])).join('') + d.extras.map(([l, v]) => drow(l, v)).join('');
-  return `<div class="dcard"><div class="dhead"><span class="dic">${ico('scan')}</span><b>${esc(DOC_TYPES[d.type].label)}</b>${ro ? '' : '<button class="dlink" data-v="details">Edit</button>'}<button class="dlink" data-v="alltext">All text</button></div>
-    ${rows || '<p class="note" style="margin:6px 2px">No details saved yet. Tap Edit to add them.</p>'}</div>`;
+  if (!d.type) {
+    if (ro) return '';
+    return canRead ? `<div class="dcard empty"><span class="dic">${ico('scan')}</span><div class="grow"><b>Read details from this document</b><small>Names, numbers and dates you can copy</small></div><button class="dbtn" data-v="read">Read</button></div>`
+      : `<div class="dcard empty"><span class="dic">${ico('scan')}</span><div class="grow"><b>Details</b><small>Add numbers or dates you want to copy quickly</small></div><button class="dbtn" data-v="adddetail">Add</button></div>`;
+  }
+  const rows = detailRows(f);
+  return `<div class="dcard"><div class="dhead"><span class="dic">${ico('scan')}</span><b>${esc(DOC_TYPES[d.type].label)}</b>
+      ${rows.length > 1 ? `<button class="dlink" data-copy="${esc(copyAllText(f))}">Copy all</button>` : ''}${ro ? '' : '<button class="dlink" data-v="details">Edit</button>'}${S.ocr.get(f.id) || canRead ? '<button class="dlink" data-v="alltext">Text</button>' : ''}</div>
+    ${rows.map(r => drow(r.label, r.value)).join('') || '<p class="note" style="margin:6px 2px">No details saved yet.</p>'}
+    ${ro ? '' : `<button class="dadd" data-v="adddetail">${ico('plus')} Add detail</button>`}</div>`;
+}
+function addDetailSheet(f) {
+  const bd = sheet(`<h3>Add a detail</h3><p class="sub">For example “ID number” and the number itself.</p>
+    <div class="field"><label>Name of the detail</label><input id="dl" placeholder="e.g. ID number" autocomplete="off" autocapitalize="sentences"></div>
+    <div class="field"><label>Value</label><input id="dvv" placeholder="e.g. Q23116118" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="save">Add</button></div>`, async (a) => {
+    if (a !== 'save') return;
+    const label = $('#dl', bd).value.trim(), value = $('#dvv', bd).value.trim();
+    if (!value) return toast('Type the value first');
+    const btn = bd.querySelector('[data-a=save]'); if (btn.disabled) return; btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const type = readProps(f).type || 'other';
+      if (detailRows(f).length >= MAX_DETAILS) throw new Error(`A document can keep up to ${MAX_DETAILS} details.`);
+      const u = await saveRows(f, type, detailRows(f).concat([{ label: label || 'Detail', value }]));
+      closeSheet(); toast('Detail added ✓'); return u;
+    } catch (e) { btn.disabled = false; btn.textContent = 'Add'; handleErr(e); }
+  });
+  setTimeout(() => { const i = $('#dl', bd); if (i) i.focus(); }, 250);
 }
 async function readFlow(f, onSaved) {
   const bd = sheet(`<h3>Reading “${esc(f.name)}”…</h3><p class="note">Google is reading the text in this document. This takes a few seconds.</p><div class="spinner"></div>`);
@@ -1579,32 +1762,57 @@ async function readFlow(f, onSaved) {
   const type = cur.type || guessType(text, f);
   const { fields, extras } = extractDetails(text, type);
   closeSheet();
-  editDetails(f, type, { ...fields }, extras, onSaved, text, true);
+  // keep anything already saved, then add what was read
+  const rows = detailRows(f);
+  for (const [k, l] of DOC_TYPES[type].fields) if (!rows.some(r => r.key === k)) rows.push({ key: k, label: l, value: fields[k] || '' });
+  editDetails(f, type, rows, extras, onSaved, text, true);
 }
-function editDetails(f, type, values, found = [], onSaved, text = '', fresh = false) {
+function editDetails(f, type, rows, found = [], onSaved, text = '', fresh = false) {
+  rows = rows.map(r => ({ ...r }));
+  const had = !!readProps(f).type;
+  // show the type's empty fields so they're easy to fill
+  const withBlanks = () => { for (const [k, l] of DOC_TYPES[type].fields) if (!rows.some(r => r.key === k)) rows.push({ key: k, label: l, value: '' }); };
+  withBlanks();
   const draw = () => {
-    const t = DOC_TYPES[type];
     const html = `<h3>${fresh ? 'Check the details' : 'Edit details'}</h3>
-      <p class="sub">${fresh ? 'Fix anything that was read wrongly. Only what you save is kept.' : esc(f.name)}</p>
+      <p class="sub">${fresh ? 'Fix anything read wrongly. Empty boxes are not saved.' : 'Change any name or value. Empty boxes are not saved.'}</p>
       <div class="field"><label>Type of document</label><select id="dtype">${Object.entries(DOC_TYPES).map(([k, v]) => `<option value="${k}" ${k === type ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
-      ${t.fields.map(([k, l]) => `<div class="field"><label>${esc(l)}</label><input data-fk="${k}" value="${esc(values[k] || '')}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>`).join('')}
-      ${found.length ? `<div class="label" style="margin:16px 6px 8px">Also found — tick to keep</div>${found.map(([l, v], i) => `<label class="xrow"><input type="checkbox" data-xi="${i}" ${fresh ? '' : 'checked'}><span><small>${esc(l)}</small>${esc(v)}</span></label>`).join('')}` : ''}
-      <div class="row" style="margin-top:14px"><button data-a="close">Cancel</button><button class="primary" data-a="save">Save details</button></div>`;
+      <div class="erows">${rows.map((r, i) => `<div class="erow" data-ri="${i}"><input class="el" data-rl="${i}" value="${esc(r.label)}" placeholder="Name" autocomplete="off" aria-label="Detail name"><div class="ev"><input data-rv="${i}" value="${esc(r.value)}" placeholder="Value" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="${esc(r.label)}"><button class="ex" data-a="del:${i}" aria-label="Delete ${esc(r.label)}">${ico('x')}</button></div></div>`).join('')}</div>
+      <button class="dadd" data-a="addrow">${ico('plus')} Add detail</button>
+      ${found.length ? `<div class="label" style="margin:16px 6px 8px">Also found — tick to keep</div>${found.map(([l, v], i) => `<label class="xrow"><input type="checkbox" data-xi="${i}"><span><small>${esc(l)}</small>${esc(v)}</span></label>`).join('')}` : ''}
+      <div class="row" style="margin-top:14px"><button data-a="close">Cancel</button><button class="primary" data-a="save">Save details</button></div>
+      ${had && !fresh ? `<button class="dremove" data-a="removeall">Remove all details</button>` : ''}`;
     const bd = sheet(html, async (a) => {
-      if (a !== 'save') return;
       collect();
-      const keep = [...bd.querySelectorAll('[data-xi]')].filter(x => x.checked).map(x => found[+x.dataset.xi]);
-      const btn = bd.querySelector('[data-a=save]'); btn.disabled = true; btn.textContent = 'Saving…';
-      try { const u = await saveDetails(f, type, values, keep); closeSheet(); toast('Details saved ✓'); onSaved && onSaved(u); render(); }
+      if (a.startsWith('del:')) { rows.splice(+a.slice(4), 1); return draw(); }
+      if (a === 'addrow') { rows.push({ label: '', value: '' }); draw(); const ins = sheetEl().querySelectorAll('[data-rl]'); const last = ins[ins.length - 1]; if (last) { last.focus(); last.scrollIntoView({ block: 'center' }); } return; }
+      if (a === 'removeall') return confirmRemove();
+      if (a !== 'save') return;
+      const keep = [...sheetEl().querySelectorAll('[data-xi]')].filter(x => x.checked).map(x => found[+x.dataset.xi]);
+      const all = rows.concat(keep.map(([l, v]) => ({ label: l, value: v })));
+      if (all.filter(r => (r.value || '').trim()).length > MAX_DETAILS) return toast(`Up to ${MAX_DETAILS} details per document`);
+      const btn = sheetEl().querySelector('[data-a=save]'); if (btn.disabled) return; btn.disabled = true; btn.textContent = 'Saving…';
+      try { const u = await saveRows(f, type, all); closeSheet(); toast('Details saved ✓'); onSaved && onSaved(u); render(); }
       catch (e) { btn.disabled = false; btn.textContent = 'Save details'; handleErr(e); }
     });
-    const collect = () => bd.querySelectorAll('[data-fk]').forEach(i => { values[i.dataset.fk] = i.value; });
+    const collect = () => {
+      bd.querySelectorAll('[data-rl]').forEach(i => { rows[+i.dataset.rl].label = i.value; });
+      bd.querySelectorAll('[data-rv]').forEach(i => { rows[+i.dataset.rv].value = i.value; });
+    };
     bd.querySelector('#dtype').addEventListener('change', (e) => {
       collect(); type = e.target.value;
-      if (text) { const re = extractDetails(text, type).fields; for (const [k] of DOC_TYPES[type].fields) if (!values[k] && re[k]) values[k] = re[k]; }
-      draw();
+      rows = rows.filter(r => !r.key || (r.value || '').trim()).map(r => DOC_TYPES[type].fields.some(([k]) => k === r.key) ? r : { label: r.label, value: r.value });
+      if (text) { const re = extractDetails(text, type).fields; for (const [k, l] of DOC_TYPES[type].fields) if (re[k] && !rows.some(r => r.key === k)) rows.push({ key: k, label: l, value: re[k] }); }
+      withBlanks(); draw();
     });
   };
+  const confirmRemove = () => sheet(`<h3>Remove all details?</h3><p class="note">The saved names, numbers and dates for “${esc(f.name)}” will be removed. The document itself stays. You can read it again any time.</p>
+      <div class="row"><button data-a="close">Cancel</button><button class="danger" data-a="yes">Remove</button></div>`, async (a) => {
+      if (a !== 'yes') return;
+      const btn = sheetEl().querySelector('[data-a=yes]'); if (btn.disabled) return; btn.disabled = true; btn.textContent = 'Removing…';
+      try { const u = await removeDetails(f); closeSheet(); toast('Details removed'); onSaved && onSaved(u); render(); }
+      catch (e) { btn.disabled = false; btn.textContent = 'Remove'; handleErr(e); }
+    });
   draw();
 }
 function allTextSheet(f, onSaved) {
@@ -1664,7 +1872,12 @@ function markAllowed(email) { const l = allowedList(); if (!l.includes(email)) {
 const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 const qEsc = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
-async function filesInFolder(id) { return (S.files[id] || await listChildren(id)).filter(f => f.mimeType !== FOLDER); }
+async function filesInFolder(id, depth = 0) {
+  if (S.files[id] && depth === 0 && (S.sections.some(s => s.id === id) || folderById(id))) return allFolderIds(id).flatMap(x => S.files[x] || []);
+  const kids = await listChildren(id); const out = kids.filter(f => f.mimeType !== FOLDER);
+  if (depth < 4) for (const k of kids.filter(f => f.mimeType === FOLDER)) out.push(...await filesInFolder(k.id, depth + 1));
+  return out;
+}
 async function setViewOnly(item, on) {
   // Drive's "viewers can't download" switch works per file, so apply it to every file the share covers
   const isFolder = item.mimeType === FOLDER;
@@ -1678,7 +1891,7 @@ async function setViewOnly(item, on) {
   }
   if (isFolder) await driveJSON(`${API}/files/${item.id}?fields=id`, 'PATCH', { properties: { sentraViewOnly: on ? '1' : null } }).catch(() => {});
   if (isFolder && item.id === ROOT_ID) S.rootViewOnly = on;
-  const sec = S.sections.find(s => s.id === item.id); if (sec) sec.viewOnly = on;
+  const sec = S.sections.find(s => s.id === item.id) || folderById(item.id); if (sec) sec.viewOnly = on;
 }
 async function shareItem(item, email, level, notify) {
   const msg = `${me().name || 'Someone'} shared “${item.name}” with you in SENTRA. Open it here: ${CFG.appUrl}`;
@@ -1686,7 +1899,7 @@ async function shareItem(item, email, level, notify) {
   await driveJSON(`${API}/files/${item.id}/permissions?${qs}`, 'POST', { type: 'user', role: LEVELS[level].role, emailAddress: email });
   const tags = { sentraShare: '1' };
   if (item.id === ROOT_ID) tags.sentraRoot = '1';
-  else if (item.mimeType !== FOLDER) tags.sentraCat = sectionName(item._sec || (item.parents || [])[0]) || 'Other';
+  else if (item.mimeType !== FOLDER) tags.sentraCat = sectionName(topSec(item._sec || (item.parents || [])[0])) || 'Other';
   await driveJSON(`${API}/files/${item.id}?fields=id`, 'PATCH', { properties: tags });
   if (level === 'view') await setViewOnly(item, true);
   else if (level === 'download' && (item.copyRequiresWriterPermission || (item.properties || {}).sentraViewOnly === '1' || (item.id === ROOT_ID && S.rootViewOnly))) await setViewOnly(item, false);
@@ -1723,6 +1936,12 @@ async function discoverPeople() {
 }
 
 /* --- Shared with me ------------------------------------------------------------------------- */
+async function listSharedDeep(id, depth) {
+  // documents inside folders of a shared category are shown together in that category
+  const kids = await listShared(id); const out = kids.filter(x => x.mimeType !== FOLDER);
+  if (depth < 4) for (const k of kids.filter(x => x.mimeType === FOLDER)) { try { out.push(...await listSharedDeep(k.id, depth + 1)); } catch {} }
+  return out;
+}
 async function listShared(id) {
   const out = []; let page = '';
   do {
@@ -1761,7 +1980,7 @@ async function loadShared() {
     sfiles[id].push(f);
   }
   await Promise.all(Object.values(catMap).filter(c => c.folder).map(async c => {
-    try { sfiles[c.id] = (await listShared(c.id)).filter(x => x.mimeType !== FOLDER); } catch { sfiles[c.id] = []; }
+    try { sfiles[c.id] = await listSharedDeep(c.id, 0); } catch { sfiles[c.id] = []; }
   }));
   Object.values(groups).forEach(g => g.cats.sort((a, b) => a.name.localeCompare(b.name)));
   S.sfiles = sfiles; S.sharedCatMap = catMap; S.sharedGroups = Object.values(groups).sort((a, b) => a.name.localeCompare(b.name));
@@ -1817,9 +2036,9 @@ function shareSheet(preset = {}) {
     const q = filter.toLowerCase();
     return `<div class="field" style="margin-top:4px"><input id="docfilter" placeholder="Find a document" value="${esc(filter)}" autocomplete="off"></div>
       <div class="catpick">${S.sections.map(s => {
-        const docs = (S.files[s.id] || []).filter(f => !q || f.name.toLowerCase().includes(q));
+        const docs = allFolderIds(s.id).flatMap(id => (S.files[id] || []).map(f => ({ ...f, _sec: id }))).filter(f => !q || f.name.toLowerCase().includes(q));
         if (!docs.length) return '';
-        return `<div class="label" style="margin:10px 8px 6px">${esc(s.name)}</div>${docs.map(f => `<label class="xrow"><input type="checkbox" data-doc="${f.id}" ${chosenDocs.has(f.id) ? 'checked' : ''}><span>${esc(f.name)}<small>${fmtSize(f.size)}</small></span></label>`).join('')}`;
+        return `<div class="label" style="margin:10px 8px 6px">${esc(s.name)}</div>${docs.map(f => `<label class="xrow"><input type="checkbox" data-doc="${f.id}" ${chosenDocs.has(f.id) ? 'checked' : ''}><span>${esc(f.name)}<small>${f._sec !== s.id ? esc(folderPath(f._sec)) + ' · ' : ''}${fmtSize(f.size)}</small></span></label>`).join('')}`;
       }).join('')}</div>`;
   };
   const collect = (bd) => {
@@ -1836,7 +2055,7 @@ function shareSheet(preset = {}) {
       ${known.length ? `<div class="pchips">${known.map(e => `<button class="pchip ${st.mail === e ? 'on' : ''}" data-mail="${esc(e)}">${esc(e)}</button>`).join('')}</div>` : ''}`}
       ${fixed ? (fixed.length > 1 ? `<p class="note">${fixed.map(f => esc(f.name)).join(', ')}</p>` : '') : `<div class="label" style="margin:14px 6px 8px">What to share</div>
         <div class="themeseg tabs three">${[['docs', 'doc', 'Documents'], ['cats', 'folder', 'Categories'], ['everything', 'checks', 'Everything']].map(([k, ic, l]) => `<button class="${pick === k ? 'on' : ''}" data-pick="${k}">${ico(ic)}${l}</button>`).join('')}</div>
-        ${pick === 'cats' ? `<div class="catpick">${S.sections.map(s => `<label class="xrow"><input type="checkbox" data-cat="${s.id}" ${chosenCats.has(s.id) ? 'checked' : ''}><span>${esc(s.name)}<small>${(S.files[s.id] || []).length} documents</small></span></label>`).join('')}</div>` : ''}
+        ${pick === 'cats' ? `<div class="catpick">${S.sections.map(s => `<label class="xrow"><input type="checkbox" data-cat="${s.id}" ${chosenCats.has(s.id) ? 'checked' : ''}><span>${esc(s.name)}<small>${countDocs(s.id)} documents</small></span></label>`).join('')}</div>` : ''}
         ${pick === 'docs' ? docPicker() : ''}
         ${pick === 'everything' ? '<p class="note">All your categories and documents, including ones you add later.</p>' : ''}`}
       <div class="label" style="margin:14px 6px 8px">What they can do</div>
@@ -1921,8 +2140,13 @@ async function loadLinks() {
   (S.sharedGroups || []).forEach(g => { if (g.email && g.email !== 'unknown' && !people().includes(g.email) && !ignoredLinks().includes('share:' + g.email)) { rememberPerson(g.email); setFriendInfo(g.email, { via: 'share' }); } });
   if (['shared', 'friend', 'home', 'settings'].includes(S.route.name)) render();
 }
-async function sendFriendLink(email) {
-  if (S.links && S.links.out[email]) return S.links.out[email];
+const linkJobs = {};
+function sendFriendLink(email) {
+  if (S.links && S.links.out[email]) return Promise.resolve(S.links.out[email]);
+  if (!linkJobs[email]) linkJobs[email] = makeFriendLink(email).finally(() => { delete linkJobs[email]; });
+  return linkJobs[email];
+}
+async function makeFriendLink(email) {
   const folder = await linksFolder();
   const myEmail = (me().email || '').toLowerCase();
   const meta = { name: `SENTRA friend link (${email})`, mimeType: 'text/plain', parents: [folder],
@@ -1953,9 +2177,10 @@ function friendStatus(email) {
   return ['warn', 'Not connected yet'];
 }
 async function acceptRequest(email) {
+  if ((S.accepting = S.accepting || {})[email]) return; S.accepting[email] = true;
   rememberPerson(email); setFriendInfo(email, { added: Date.now(), via: 'request' });
   try { await sendFriendLink(email); toast('You are now friends ✓'); } catch (e) { handleErr(e); }
-  render();
+  delete S.accepting[email]; render();
 }
 function ignoreRequest(r) { ignoreLink(r.id); toast('Request ignored'); render(); }
 
@@ -2041,7 +2266,7 @@ function renderFriend() {
   const mine = items === null || items === undefined ? '<div class="spinner"></div>'
     : items.length ? `<div class="list">${items.map(it => `<div class="file frow">${iconOf(it)}<div class="meta"><div class="t">${esc(nameOf(it))}</div><div class="s"><button class="acc ${it.level} lvlbtn" data-lvl="${it.id}">${LEVELS[it.level].label} ${ico('down')}</button></div></div><button class="txtbtn danger" data-stopit="${it.id}">Stop</button></div>`).join('')}</div>`
     : `<div class="empty small">You aren't sharing anything with them.</div>`;
-  $('#app').innerHTML = `<div class="screen">
+  APP_SCREEN = `<div class="screen">
     <div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>Friend</h2></div>
     <div class="content">
       <div class="account"><span class="av">${esc(email[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(email)}</div><div class="em">${status}</div></div></div>
@@ -2064,7 +2289,7 @@ function renderFriend() {
 async function friendAction(act, el) {
   const email = S.route.email; const items = (S.friendItems || {})[email] || [];
   if (act === 'allowfriend') return allowHelper(email, () => render());
-  if (act === 'sendrequest') { try { await sendFriendLink(email); toast('Friend request sent ✓'); } catch (e) { handleErr(e); } return render(); }
+  if (act === 'sendrequest') { if (el.disabled) return; el.disabled = true; el.innerHTML = '<span class="oi">…</span>Sending…'; try { await sendFriendLink(email); toast('Friend request sent ✓'); } catch (e) { handleErr(e); } return render(); }
   if (act === 'reinvite') { sendInvite(email); setFriendInfo(email, { invited: Date.now() }); return; }
   if (act === 'stopallfriend' || act === 'removefriend') {
     const remove = act === 'removefriend';
@@ -2119,7 +2344,7 @@ function renderShared() {
         : '<div class="empty">No friends yet.<br><small>Add a friend first, then choose what to share — nothing, some documents, some categories or everything.</small></div>'}
       <p class="note">Friends use their own Google account and get their own SENTRA. They only see what you share with them.</p>`;
   }
-  $('#app').innerHTML = `<div class="screen">
+  APP_SCREEN = `<div class="screen">
     <div class="topbar"><h2 style="font-size:24px">Shared</h2><button class="iconbtn" data-act="sharedrefresh" aria-label="Refresh">${ico('refresh')}</button></div>
     <div class="content">${updateBanner()}${signInBanner()}
       <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}Friends${friendRequests().length ? `<span class="nbadge">${friendRequests().length}</span>` : ''}</button></div>
