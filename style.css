@@ -450,3 +450,11 @@ body.has-ib .topbar{padding-top:calc(var(--safe-t) + 110px)}
 .fromrow h3{font-size:17px}
 .acc.mixed{background:var(--bg2);color:var(--muted)}
 .acc.short{display:inline-block;margin-top:4px;white-space:nowrap}
+
+/* ---------- friend requests ---------- */
+.reqrow{cursor:default;gap:10px;padding-right:8px}
+.reqrow .dbtn.small{margin:0}
+.acc.ok{background:rgba(22,167,121,.12);color:var(--ok)}
+.nbadge{margin-left:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;font-size:11px;font-weight:700;display:inline-grid;place-items:center}
+.bnav button{position:relative}
+.ndot{position:absolute;top:6px;right:calc(50% - 18px);width:9px;height:9px;border-radius:50%;background:var(--danger);box-shadow:0 0 0 2px var(--card)}

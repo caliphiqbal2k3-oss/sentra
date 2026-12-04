@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.8.4';
+const VERSION = '1.9.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -340,7 +340,7 @@ async function refreshAll(silent = false) {
     S.files = files; S.listedAt = Date.now();
     await saveListing();
     S.syncError = '';
-    loadShared().catch(() => {});
+    loadShared().then(loadLinks).catch(() => {});
   } catch (e) {
     if (e instanceof AuthError) { S.needSignIn = true; S.syncError = 'signin'; } else { S.syncError = e.message || 'error'; if (!silent) toast('Could not load: ' + e.message); }
   } finally { S.loading = false; render(); }
@@ -805,7 +805,7 @@ function fileCard(f) {
 function bottomNav(active) {
   return `<nav class="bnav">
     <button class="${active === 'home' ? 'on' : ''}" data-act="nav-home">${ico('home')}<span>Home</span></button>
-    <button class="${active === 'shared' ? 'on' : ''}" data-act="nav-shared">${ico('users')}<span>Shared</span></button>
+    <button class="${active === 'shared' ? 'on' : ''}" data-act="nav-shared">${ico('users')}<span>Shared</span>${friendRequests().length ? '<i class="ndot"></i>' : ''}</button>
     <button class="${active === 'settings' ? 'on' : ''}" data-act="settings">${ico('gear')}<span>Settings</span></button></nav>`;
 }
 function greeting() {
@@ -1204,6 +1204,10 @@ document.addEventListener('click', async (e) => {
   if (sso) return openSharedFolder(sso.dataset.sharedOpen);
   const stb = e.target.closest('[data-stab]');
   if (stb) { S.route = { name: 'shared', tab: stb.dataset.stab }; if (stb.dataset.stab === 'people' && !S._peopleChecked && token()) { S._peopleChecked = true; discoverPeople().then(render).catch(() => {}); } return render(); }
+  const ac = e.target.closest('[data-accept]');
+  if (ac) return acceptRequest(ac.dataset.accept);
+  const ig = e.target.closest('[data-ignore]');
+  if (ig) { const r = friendRequests().find(x => x.id === ig.dataset.ignore); if (r) ignoreRequest(r); return; }
   const pr = e.target.closest('[data-person]');
   if (pr) return openFriend(pr.dataset.person);
   const lv = e.target.closest('[data-lvl]');
@@ -1228,11 +1232,11 @@ document.addEventListener('click', async (e) => {
     if (act === 'refresh') return refreshAll();
     if (act === 'flush') { toast('Uploading…'); return flushQueue(); }
     if (act === 'settings') { if (S.route.name !== 'settings') history.pushState({ r: 1 }, ''); return go({ name: 'settings' }); }
-    if (act === 'nav-shared') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: (S.route.name === 'shared' && S.route.tab) || 'withme' }); if (token()) loadShared().catch(() => {}); return; }
+    if (act === 'nav-shared') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: (S.route.name === 'shared' && S.route.tab) || (friendRequests().length ? 'people' : 'withme') }); if (token()) loadShared().then(loadLinks).catch(() => {}); return; }
     if (act === 'sharenew') return shareSheet();
     if (act === 'invite' || act === 'addfriend') return addFriendFlow();
-    if (['allowfriend', 'reinvite', 'stopallfriend', 'removefriend'].includes(act)) return friendAction(act, b);
-    if (act === 'sharedrefresh') { toast('Refreshing…'); S.sfiles = {}; await loadShared().catch(handleErr); if (S.route.tab === 'people') await discoverPeople().catch(() => {}); return render(); }
+    if (['allowfriend', 'reinvite', 'stopallfriend', 'removefriend', 'sendrequest'].includes(act)) return friendAction(act, b);
+    if (act === 'sharedrefresh') { toast('Refreshing…'); S.sfiles = {}; await loadShared().catch(handleErr); await loadLinks().catch(() => {}); if (S.route.tab === 'people') await discoverPeople().catch(() => {}); return render(); }
     if (act === 'nav-home') { if (S.route.name !== 'home') { if (history.state && history.state.r) history.back(); else go({ name: 'home' }); } else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (act === 'focussearch') { const qi = $('#q'); if (qi) { qi.focus(); qi.scrollIntoView({ block: 'center', behavior: 'smooth' }); } return; }
     if (act === 'clearsearch') { S.query = ''; return render(); }
@@ -1703,7 +1707,7 @@ async function sharedWith(email) {
   const all = new Map(); readers.forEach(f => all.set(f.id, { ...f, level: f.copyRequiresWriterPermission || (f.properties || {}).sentraViewOnly === '1' ? 'view' : 'download' }));
   writers.forEach(f => all.set(f.id, { ...f, level: 'edit' }));
   const ids = new Set(all.keys());
-  return [...all.values()].filter(f => !(f.parents || []).some(p => ids.has(p)));
+  return [...all.values()].filter(f => (f.properties || {}).sentraFriend !== '1' && !(f.parents || []).some(p => ids.has(p)));
 }
 // everyone I share with (from items tagged by SENTRA)
 async function discoverPeople() {
@@ -1886,6 +1890,75 @@ function removeFriend(email) {
   localStorage.setItem(LS.people, JSON.stringify(people().filter(e => e !== email)));
   const all = friendInfo(); delete all[email]; localStorage.setItem('sentra.friendInfo', JSON.stringify(all));
 }
+/* --- friend links: a tiny file shared between two people so each SENTRA knows they are friends ---
+ * No documents are shared by a link. Outgoing links live in "SENTRA friend links" in My Drive (not inside SENTRA).
+ */
+const ignoredLinks = () => { try { return JSON.parse(localStorage.getItem('sentra.ignoredLinks') || '[]'); } catch { return []; } };
+function ignoreLink(id) { const l = ignoredLinks(); if (!l.includes(id)) { l.push(id); localStorage.setItem('sentra.ignoredLinks', JSON.stringify(l)); } }
+async function linksFolder() {
+  const saved = localStorage.getItem('sentra.linksFolder');
+  if (saved) return saved;
+  const q = encodeURIComponent(`name = 'SENTRA friend links' and mimeType = '${FOLDER}' and 'root' in parents and 'me' in owners and trashed = false`);
+  let id = (((await (await gfetch(`${API}/files?q=${q}&fields=files(id)`)).json()).files || [])[0] || {}).id;
+  if (!id) id = (await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'SENTRA friend links', mimeType: FOLDER, parents: ['root'] })).id;
+  localStorage.setItem('sentra.linksFolder', id);
+  return id;
+}
+async function loadLinks() {
+  if (!token()) return;
+  const myEmail = (me().email || '').toLowerCase();
+  const out = {}, inc = {};
+  const q1 = encodeURIComponent(`'me' in owners and properties has { key='sentraFriend' and value='1' } and trashed = false`);
+  const q2 = encodeURIComponent(`sharedWithMe = true and properties has { key='sentraFriend' and value='1' } and trashed = false`);
+  const [a, b] = await Promise.all([
+    gfetch(`${API}/files?q=${q1}&fields=files(id,properties)&pageSize=200`).then(r => r.json()),
+    gfetch(`${API}/files?q=${q2}&fields=files(id,properties,owners(displayName,emailAddress))&pageSize=200`).then(r => r.json()),
+  ]);
+  (a.files || []).forEach(f => { const to = ((f.properties || {}).sentraTo || '').toLowerCase(); if (to) out[to] = f.id; });
+  (b.files || []).forEach(f => { const o = (f.owners || [])[0] || {}; const from = (o.emailAddress || '').toLowerCase(); if (from && from !== myEmail) inc[from] = { id: f.id, name: o.displayName || from }; });
+  S.links = { out, inc };
+  // people who share documents with me are friends too
+  (S.sharedGroups || []).forEach(g => { if (g.email && g.email !== 'unknown' && !people().includes(g.email) && !ignoredLinks().includes('share:' + g.email)) { rememberPerson(g.email); setFriendInfo(g.email, { via: 'share' }); } });
+  if (['shared', 'friend', 'home', 'settings'].includes(S.route.name)) render();
+}
+async function sendFriendLink(email) {
+  if (S.links && S.links.out[email]) return S.links.out[email];
+  const folder = await linksFolder();
+  const myEmail = (me().email || '').toLowerCase();
+  const meta = { name: `SENTRA friend link (${email})`, mimeType: 'text/plain', parents: [folder],
+    properties: { sentraFriend: '1', sentraFrom: myEmail, sentraTo: email },
+    description: 'Lets SENTRA show you as friends. It shares no documents. Deleting it removes the friendship.' };
+  const f = await uploadBlob(new Blob([`SENTRA friend link\n${myEmail} → ${email}\nThis file shares no documents.`], { type: 'text/plain' }), meta.name, folder);
+  await driveJSON(`${API}/files/${f.id}?fields=id`, 'PATCH', { properties: meta.properties, description: meta.description });
+  await driveJSON(`${API}/files/${f.id}/permissions?sendNotificationEmail=false&fields=id`, 'POST', { type: 'user', role: 'reader', emailAddress: email });
+  S.links = S.links || { out: {}, inc: {} }; S.links.out[email] = f.id;
+  return f.id;
+}
+async function dropFriendLink(email) {
+  const id = S.links && S.links.out[email];
+  if (id) { try { await gfetch(`${API}/files/${id}`, { method: 'DELETE' }); } catch {} delete S.links.out[email]; }
+  const inc = S.links && S.links.inc[email]; if (inc) ignoreLink(inc.id);
+  ignoreLink('share:' + email);
+}
+const friendRequests = () => {
+  const inc = (S.links || {}).inc || {}, ign = ignoredLinks(), mine = people();
+  return Object.entries(inc).filter(([e, v]) => !mine.includes(e) && !ign.includes(v.id)).map(([email, v]) => ({ email, ...v }));
+};
+function friendStatus(email) {
+  const out = !!((S.links || {}).out || {})[email], inc = !!((S.links || {}).inc || {})[email];
+  if (out && inc) return ['ok', 'Connected ✓'];
+  if (out) return ['', 'Request sent'];
+  if (inc) return ['ok', 'Added you'];
+  if ((friendInfo()[email] || {}).via === 'share') return ['', 'Shares with you'];
+  return ['warn', 'Not connected yet'];
+}
+async function acceptRequest(email) {
+  rememberPerson(email); setFriendInfo(email, { added: Date.now(), via: 'request' });
+  try { await sendFriendLink(email); toast('You are now friends ✓'); } catch (e) { handleErr(e); }
+  render();
+}
+function ignoreRequest(r) { ignoreLink(r.id); toast('Request ignored'); render(); }
+
 function addFriendFlow() {
   const bd = sheet(`<h3>Add a friend</h3>
     <p class="note">Connect first. Nothing is shared until you choose: <b>nothing, some documents, some categories or everything</b>, and you can change it any time.</p>
@@ -1897,6 +1970,7 @@ function addFriendFlow() {
       if (!validEmail(email)) return toast('Type a valid email address');
       if (email === (me().email || '').toLowerCase()) return toast('That is your own account');
       rememberPerson(email); setFriendInfo(email, { added: Date.now() });
+      sendFriendLink(email).then(render).catch(() => {});
       closeSheet();
       const next = () => inviteStep(email);
       if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email, next); else next();
@@ -1962,8 +2036,8 @@ function renderFriend() {
   const owner = isOwnerOfApp();
   const nameOf = (it) => it.id === ROOT_ID ? 'Everything in SENTRA' : it.name;
   const iconOf = (it) => it.id === ROOT_ID ? `<span class="cic">${ico('checks')}</span>` : it.mimeType === FOLDER ? catIcon(it.name).html : `<span class="ic">${fileIcon(it)}</span>`;
-  const status = owner && !allowedList().includes(email) ? '<span class="acc warn">Not allowed to sign in yet</span>'
-    : info.invited ? '<span class="acc">Invited</span>' : '<span class="acc">Friend</span>';
+  const fs = friendStatus(email);
+  const status = owner && !allowedList().includes(email) ? '<span class="acc warn">Not allowed to sign in yet</span>' : `<span class="acc ${fs[0]}">${fs[1]}</span>`;
   const mine = items === null || items === undefined ? '<div class="spinner"></div>'
     : items.length ? `<div class="list">${items.map(it => `<div class="file frow">${iconOf(it)}<div class="meta"><div class="t">${esc(nameOf(it))}</div><div class="s"><button class="acc ${it.level} lvlbtn" data-lvl="${it.id}">${LEVELS[it.level].label} ${ico('down')}</button></div></div><button class="txtbtn danger" data-stopit="${it.id}">Stop</button></div>`).join('')}</div>`
     : `<div class="empty small">You aren't sharing anything with them.</div>`;
@@ -1972,6 +2046,7 @@ function renderFriend() {
     <div class="content">
       <div class="account"><span class="av">${esc(email[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(email)}</div><div class="em">${status}</div></div></div>
       ${owner && !allowedList().includes(email) ? `<button class="opt" data-act="allowfriend" style="margin-top:10px;background:var(--card)"><span class="oi">${ico('lock')}</span>Allow them to sign in to SENTRA<span class="v">1 step</span></button>` : ''}
+      ${!((S.links || {}).out || {})[email] && token() ? `<button class="opt" data-act="sendrequest" style="margin-top:10px;background:var(--card)"><span class="oi">${ico('users')}</span>Send friend request<span class="v">shows you in their Friends</span></button>` : ''}
       <div class="headrow" style="margin-top:22px"><h3>You share with them</h3></div>
       ${mine}
       <div class="sharebtns">
@@ -1989,12 +2064,13 @@ function renderFriend() {
 async function friendAction(act, el) {
   const email = S.route.email; const items = (S.friendItems || {})[email] || [];
   if (act === 'allowfriend') return allowHelper(email, () => render());
+  if (act === 'sendrequest') { try { await sendFriendLink(email); toast('Friend request sent ✓'); } catch (e) { handleErr(e); } return render(); }
   if (act === 'reinvite') { sendInvite(email); setFriendInfo(email, { invited: Date.now() }); return; }
   if (act === 'stopallfriend' || act === 'removefriend') {
     const remove = act === 'removefriend';
     if (!await confirmBox(remove ? 'Remove this friend?' : 'Stop sharing everything?', `${email} will lose access to everything you shared with them${remove ? ' and leave your Friends list' : ''}. Copies they already downloaded can't be taken back. What they share with you isn't affected.`, remove ? 'Remove' : 'Stop sharing')) return;
     if (items.length) { const step = progressSheet('Stopping…', items.length); for (const [i, it] of items.entries()) { await stopSharing(it, email).catch(() => {}); step(i + 1); } closeSheet(); }
-    if (remove) { removeFriend(email); toast('Friend removed'); return go({ name: 'shared', tab: 'people' }); }
+    if (remove) { await dropFriendLink(email); removeFriend(email); toast('Friend removed'); return go({ name: 'shared', tab: 'people' }); }
     toast('Stopped sharing ✓'); return loadFriend(email);
   }
 }
@@ -2035,15 +2111,18 @@ function renderShared() {
     else body = groups.map(g => `<div class="headrow fromrow"><span class="av sm">${esc((g.name || '?')[0].toUpperCase())}</span><h3>From ${esc(g.name)}</h3></div>${sharedCards(g.cats)}`).join('<div style="height:18px"></div>');
   } else {
     const list = people(), info = friendInfo(), owner = isOwnerOfApp();
-    body = `<button class="bigbtn wide" data-act="addfriend">${ico('plus')} Add a friend</button>
-      ${list.length ? `<div class="list" style="margin-top:14px">${list.map(e => `<div class="file secrow" data-person="${esc(e)}"><span class="av sm">${esc(e[0].toUpperCase())}</span><div class="meta"><div class="t">${esc(e)}</div><div class="s">${owner && !allowedList().includes(e) ? '<span class="acc warn">Not allowed to sign in yet</span>' : (info[e] || {}).invited ? '<span class="acc">Invited</span>' : 'Tap to see what you share'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}</div>`
+    const reqs = friendRequests();
+    body = `${reqs.length ? `<div class="headrow"><h3>Friend requests</h3></div><div class="list" style="margin-bottom:16px">${reqs.map(r => `<div class="file reqrow"><span class="av sm">${esc((r.name || r.email)[0].toUpperCase())}</span><div class="meta"><div class="t">${esc(r.name)}</div><div class="s">${esc(r.email)} added you</div></div>
+        <button class="dbtn small" data-accept="${esc(r.email)}">Add back</button><button class="txtbtn" data-ignore="${esc(r.id)}">Ignore</button></div>`).join('')}</div>` : ''}
+      <button class="bigbtn wide" data-act="addfriend">${ico('plus')} Add a friend</button>
+      ${list.length ? `<div class="list" style="margin-top:14px">${list.map(e => `<div class="file secrow" data-person="${esc(e)}"><span class="av sm">${esc(e[0].toUpperCase())}</span><div class="meta"><div class="t">${esc(e)}</div><div class="s">${owner && !allowedList().includes(e) ? '<span class="acc warn">Not allowed to sign in yet</span>' : `<span class="acc ${friendStatus(e)[0]}">${friendStatus(e)[1]}</span>`}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}</div>`
         : '<div class="empty">No friends yet.<br><small>Add a friend first, then choose what to share — nothing, some documents, some categories or everything.</small></div>'}
       <p class="note">Friends use their own Google account and get their own SENTRA. They only see what you share with them.</p>`;
   }
   $('#app').innerHTML = `<div class="screen">
     <div class="topbar"><h2 style="font-size:24px">Shared</h2><button class="iconbtn" data-act="sharedrefresh" aria-label="Refresh">${ico('refresh')}</button></div>
     <div class="content">${updateBanner()}${signInBanner()}
-      <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}Friends</button></div>
+      <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}Friends${friendRequests().length ? `<span class="nbadge">${friendRequests().length}</span>` : ''}</button></div>
       <div style="height:14px"></div>${body}</div>${bottomNav('shared')}</div>`;
 }
 
