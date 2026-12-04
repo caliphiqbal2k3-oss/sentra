@@ -1,0 +1,2078 @@
+/* SENTRA — personal documents app
+ * Documents live in Google Drive (folder "SENTRA"). The phone keeps an
+ * encrypted copy (AES-GCM, key derived from the PIN) for offline use.
+ */
+'use strict';
+
+const VERSION = '1.7.3';
+const CFG = {
+  clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
+  knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
+  ownerHash: '16efc24d17057d03e6e11ee8f1a7be402f23ef5bceb8cfb7b5e21b11edd33b24', // fingerprint (SHA-256) of the app owner's email; the owner manages the Google allowed list
+  allowListUrl: 'https://console.cloud.google.com/auth/audience?project=vault-app-516621',
+  appUrl: 'https://caliphiqbal2k3-oss.github.io/sentra/',
+  defaultSections: ['ID Documents', 'Bank', 'Education', 'Health', 'Family', 'Travel', 'Others'],
+  rootName: 'SENTRA',
+  scope: 'https://www.googleapis.com/auth/drive',
+  redirect: location.origin + location.pathname.replace(/index\.html$/, ''),
+  pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+  pdfWorker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
+};
+const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const FOLDER = 'application/vnd.google-apps.folder';
+const LS = {
+  pin: 'sentra.pin', fails: 'sentra.fails', lockUntil: 'sentra.lockUntil', lockAfter: 'sentra.lockAfter',
+  user: 'sentra.user', consented: 'sentra.consented', homeView: 'sentra.homeView', innerView: 'sentra.innerView', theme: 'sentra.theme', sort: 'sentra.sort', quota: 'sentra.quota', faceid: 'sentra.faceid', root: 'sentra.root', people: 'sentra.people', allowed: 'sentra.allowed',
+};
+const SS = { redirecting: 'sentra.redirecting', reopen: 'sentra.reopen', token: 'sentra.token', key: 'sentra.key', unlockedAt: 'sentra.unlockedAt', state: 'sentra.state', hiddenAt: 'sentra.hiddenAt', route: 'sentra.route' };
+
+/* ------------------------------------------------------------------ helpers */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const enc = new TextEncoder(), dec = new TextDecoder();
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function toast(msg, ms = 2400) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function fmtSize(n) {
+  n = Number(n || 0); if (!n) return '';
+  if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+function fmtDate(s) {
+  if (!s) return ''; const d = new Date(s); if (isNaN(d)) return '';
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+/* ------------------------------------------------------------------ icons (simple line icons) */
+const P = {
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  more: '<circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  text: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+  pdf: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M8.5 16.5h7M8.5 13h4"/>',
+  cloud: '<path d="M17.5 19H8a5 5 0 1 1 1.1-9.9A6 6 0 0 1 20.5 11a4 4 0 0 1-3 8z"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  inbox: '<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/>',
+  bank: '<path d="M3 21h18M4 10h16M12 3l8 5H4z"/><path d="M6 10v8M10 10v8M14 10v8M18 10v8"/>',
+  cap: '<path d="M22 9 12 4 2 9l10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5M22 9v6"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.3A5 5 0 0 1 21.5 20"/>',
+  health: '<path d="M5 3v6a5 5 0 0 0 10 0V3"/><path d="M10 14v2a5 5 0 0 0 10 0v-1"/><circle cx="20" cy="13" r="2"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14.5 8.5l2 2"/>',
+  school: '<path d="M3 21h18M5 21V10l7-5 7 5v11"/><path d="M10 21v-5h4v5"/><circle cx="12" cy="11" r="1.5"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  idcard: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16a3 3 0 0 1 6 0M14 10h4M14 14h4"/>',
+  award: '<circle cx="12" cy="9" r="6"/><path d="m8.5 14-1.5 8 5-3 5 3-1.5-8"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  send: '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>',
+  edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  move: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13h7M13 10l3 3-3 3"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  phone: '<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 18h2"/>',
+  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 17v4M17 19h4"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  external: '<path d="M14 3h7v7M21 3l-9 9M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>',
+  faceid: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9v1.5M15 9v1.5M12 9v4h-1M9.5 16a4 4 0 0 0 5 0"/>',
+  small: '<rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/>',
+  carousel: '<rect x="7" y="4" width="10" height="16" rx="2"/><path d="M4 7v10M20 7v10"/>',
+  scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M7.5 10h9M7.5 14h6"/>',
+  checks: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/>',
+  sort: '<path d="M3 6h13M3 12h9M3 18h5M18 9V20M15 17l3 3 3-3"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+};
+const ico = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || P.doc}</svg>`;
+
+// kind of a file: used for icons, filters and sorting
+function kindOf(f) {
+  const m = f.mimeType || '', n = (f.name || '').toLowerCase();
+  if (m === 'application/pdf' || n.endsWith('.pdf')) return 'pdf';
+  if (m.startsWith('image/')) return 'img';
+  if (m.startsWith('text/') || m === 'application/vnd.google-apps.document' || /word|opendocument\.text|rtf/.test(m)) return m.startsWith('text/') ? 'txt' : 'doc';
+  if (/sheet|excel|csv/.test(m)) return 'xls';
+  if (/presentation|powerpoint/.test(m)) return 'ppt';
+  return 'other';
+}
+const KIND_LABEL = { pdf: 'PDF', img: 'IMG', txt: 'TXT', doc: 'DOC', xls: 'XLS', ppt: 'PPT', other: 'FILE' };
+function fileIcon(f) {
+  const k = kindOf(f);
+  const ext = k === 'other' ? ((f.name || '').split('.').pop() || 'FILE').slice(0, 4).toUpperCase() : KIND_LABEL[k];
+  return `<span class="ftype ${k}">${esc(ext)}</span>`;
+}
+
+// category look: icon, colour and soft background (by section name)
+const CATS = [
+  [/pakistan/i, '🇵🇰', '#269B63', '#EAF7EF'], [/uae|emirates/i, '🇦🇪', '#D95A5A', '#FFF0F0'],
+  [/school/i, 'school', '#4387E8', '#EDF4FF'], [/college/i, 'cap', '#7657E8', '#F1ECFF'], [/universit/i, 'award', '#C69A3A', '#FFF8E7'],
+  [/bank/i, 'bank', '#2878F0', '#E8F2FF'], [/health|medical/i, 'health', '#20BFAF', '#E6FAF7'], [/family/i, 'users', '#F16B91', '#FFF0F5'],
+  [/password/i, 'key', '#9060D8', '#F3EDFF'], [/photo/i, 'image', '#20AFCB', '#E8F9FC'], [/travel/i, 'plane', '#38A7E8', '#EAF7FF'],
+  [/^id |identity|id doc/i, 'idcard', '#D95A5A', '#FFF0F0'], [/education/i, 'cap', '#7657E8', '#F1ECFF'],
+  [/other/i, 'folder', '#F0A34A', '#FFF5E8'], [/^unsorted$/i, 'inbox', '#64748B', '#EEF2F7'],
+];
+const EXTRA = [['#2878F0', '#E8F2FF'], ['#7657E8', '#F1ECFF'], ['#20BFAF', '#E6FAF7'], ['#F16B91', '#FFF0F5'], ['#F0A34A', '#FFF5E8'], ['#38A7E8', '#EAF7FF']];
+function catLook(name) {
+  const hit = CATS.find(([r]) => r.test(name));
+  if (hit) return { icon: hit[1], c: hit[2], cb: hit[3] };
+  let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const [c, cb] = EXTRA[h % EXTRA.length];
+  return { icon: 'folder', c, cb };
+}
+function catIcon(name) {
+  const l = catLook(name);
+  const inner = P[l.icon] ? ico(l.icon) : `<span>${l.icon}</span>`;
+  return { html: `<span class="cic" style="--c:${l.c};--cb:${l.cb}">${inner}</span>`, style: `--c:${l.c};--cb:${l.cb}` };
+}
+const sectionEmoji = (name) => catIcon(name).html; // kept for older calls
+
+/* ------------------------------------------------------------------ appearance (System / Light / Dark) */
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const pref = localStorage.getItem(LS.theme) || 'system';
+  const dark = pref === 'dark' || (pref === 'system' && darkMQ.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = dark ? '#0E1526' : '#F5F8FF';
+}
+darkMQ.addEventListener ? darkMQ.addEventListener('change', applyTheme) : darkMQ.addListener(applyTheme);
+applyTheme();
+
+/* ------------------------------------------------------------------ crypto */
+const PBKDF2_ITER = 210000;
+async function deriveBits(pin, saltB64) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(saltB64), iterations: PBKDF2_ITER }, base, 512));
+}
+async function importAes(raw) { return crypto.subtle.importKey('raw', raw, 'AES-GCM', true, ['encrypt', 'decrypt']); }
+let AES = null; // current encryption key (only while unlocked)
+async function seal(data) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, AES, data);
+  return { iv, ct };
+}
+async function open(rec) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, AES, rec.ct); }
+
+/* ------------------------------------------------------------------ local database (encrypted offline copies) */
+let _db;
+function db() {
+  if (_db) return _db;
+  _db = new Promise((res, rej) => {
+    const r = indexedDB.open('sentra', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('files'); d.createObjectStore('meta'); d.createObjectStore('queue'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return _db;
+}
+async function idb(store, mode, fn) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const tx = d.transaction(store, mode); const s = tx.objectStore(store);
+    const req = fn(s); tx.oncomplete = () => res(req && req.result); tx.onerror = () => rej(tx.error);
+  });
+}
+const idbGet = (st, k) => idb(st, 'readonly', s => s.get(k));
+const idbPut = (st, k, v) => idb(st, 'readwrite', s => s.put(v, k));
+const idbDel = (st, k) => idb(st, 'readwrite', s => s.delete(k));
+const idbKeys = (st) => idb(st, 'readonly', s => s.getAllKeys());
+const idbClear = (st) => idb(st, 'readwrite', s => s.clear());
+
+async function cachePut(file, blob) {
+  const { iv, ct } = await seal(await blob.arrayBuffer());
+  await idbPut('files', file.id, { iv, ct, mime: blob.type || file.mimeType, name: file.name, modified: file.modifiedTime, size: blob.size });
+}
+async function cacheGet(file) {
+  const rec = await idbGet('files', file.id);
+  if (!rec) return null;
+  if (file.modifiedTime && rec.modified && rec.modified !== file.modifiedTime && navigator.onLine) return null; // changed in Drive
+  try { return new Blob([await open(rec)], { type: rec.mime }); } catch { return null; }
+}
+async function saveListing() {
+  const data = enc.encode(JSON.stringify({ sections: S.sections, files: S.files, at: Date.now() }));
+  await idbPut('meta', 'listing', await seal(data));
+}
+async function loadListing() {
+  const rec = await idbGet('meta', 'listing'); if (!rec) return false;
+  try { const j = JSON.parse(dec.decode(await open(rec))); S.sections = j.sections; S.files = j.files; S.listedAt = j.at; return true; } catch { return false; }
+}
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  sections: [],          // [{id,name}]
+  files: {},             // folderId -> [file]
+  offlineIds: new Set(),
+  listedAt: 0,
+  route: { name: 'home' },
+  query: '',
+  loading: false,
+  pending: 0,            // documents saved on the phone, waiting to upload
+  ocr: new Map(),        // id -> text read from the document (this phone only)
+  remoteHits: null,
+  shared: [], sfiles: {}, sharedNames: {}, // shared with me (others' documents)
+};
+const view = (k, def) => localStorage.getItem(LS[k]) || def;
+
+/* ------------------------------------------------------------------ Google sign-in (redirect flow: works inside the iPhone home-screen app) */
+function token() {
+  try { const t = JSON.parse(sessionStorage.getItem(SS.token) || localStorage.getItem(SS.token) || 'null'); if (t && t.exp > Date.now() + 60000) return t.v; } catch {}
+  return null;
+}
+function signIn(forceConsent = false, silent = false) {
+  const state = b64(crypto.getRandomValues(new Uint8Array(12))).replace(/[^a-z0-9]/gi, '');
+  sessionStorage.setItem(SS.state, state);
+  sessionStorage.setItem(SS.route, JSON.stringify(S.route));
+  if (VIEWER_HOOK) sessionStorage.setItem(SS.reopen, VIEWER_HOOK.id);
+  sessionStorage.setItem(SS.redirecting, Date.now());
+  const user = JSON.parse(localStorage.getItem(LS.user) || 'null');
+  const p = new URLSearchParams({
+    client_id: CFG.clientId, redirect_uri: CFG.redirect, response_type: 'token', scope: CFG.scope,
+    include_granted_scopes: 'true', state,
+  });
+  if (user && user.email) p.set('login_hint', user.email);
+  if (silent) p.set('prompt', 'none');
+  else if (forceConsent || !localStorage.getItem(LS.consented)) p.set('prompt', 'consent');
+  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString();
+}
+function silentReconnect() {
+  if (token() || !navigator.onLine || !localStorage.getItem(LS.consented) || !AES) return false;
+  if ($('#sheet-root').children.length) return false;
+  const last = Number(localStorage.getItem('sentra.silentAt') || 0);
+  if (Date.now() - last < 10 * 60000) return false;
+  localStorage.setItem('sentra.silentAt', Date.now());
+  signIn(false, true); return true;
+}
+function readRedirect() {
+  if (!location.hash.includes('access_token') && !location.hash.includes('error=')) return null;
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, '', location.pathname + location.search);
+  if (h.get('error')) return { error: h.get('error') };
+  if (h.get('state') !== sessionStorage.getItem(SS.state)) return { error: 'state' };
+  const t = { v: h.get('access_token'), exp: Date.now() + Number(h.get('expires_in') || 3600) * 1000 };
+  sessionStorage.setItem(SS.token, JSON.stringify(t));
+  localStorage.setItem(LS.consented, '1');
+  return { ok: true };
+}
+function signOutGoogle() {
+  const t = token();
+  if (t) fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
+  sessionStorage.removeItem(SS.token); localStorage.removeItem(LS.consented); localStorage.removeItem(LS.user);
+}
+
+class AuthError extends Error {}
+async function gfetch(url, opts = {}) {
+  const t = token(); if (!t) throw new AuthError('signin');
+  const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + t } });
+  if (res.status === 401) { sessionStorage.removeItem(SS.token); throw new AuthError('signin'); }
+  if (!res.ok) { let m = res.status + ''; try { m = (await res.json()).error.message; } catch {} throw new Error(m); }
+  return res;
+}
+const FIELDS = 'id,name,mimeType,size,modifiedTime,createdTime,parents,webViewLink,thumbnailLink,appProperties,properties,shared,copyRequiresWriterPermission';
+let ROOT_ID = (() => { try { return (JSON.parse(localStorage.getItem('sentra.root') || 'null') || {}).id || ''; } catch { return ''; } })();
+async function listChildren(folderId) {
+  let out = [], page = '';
+  do {
+    const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+    const r = await gfetch(`${API}/files?q=${q}&fields=nextPageToken,files(${FIELDS})&pageSize=1000&orderBy=folder,name${page ? '&pageToken=' + page : ''}`);
+    const j = await r.json(); out = out.concat(j.files || []); page = j.nextPageToken || '';
+  } while (page);
+  return out;
+}
+async function whoAmI() {
+  const r = await gfetch(`${API}/about?fields=user(displayName,emailAddress),storageQuota(limit,usage)`);
+  const j = await r.json();
+  localStorage.setItem(LS.user, JSON.stringify({ name: j.user.displayName, email: j.user.emailAddress }));
+  await checkOwner().catch(() => {});
+  if (j.storageQuota) localStorage.setItem(LS.quota, JSON.stringify({ limit: Number(j.storageQuota.limit || 0), usage: Number(j.storageQuota.usage || 0) }));
+}
+
+/* ------------------------------------------------------------------ each person's own SENTRA folder */
+const me = () => { try { return JSON.parse(localStorage.getItem(LS.user) || 'null') || {}; } catch { return {}; } };
+async function ensureRoot() {
+  await whoAmI();
+  const email = (me().email || '').toLowerCase();
+  const saved = JSON.parse(localStorage.getItem(LS.root) || 'null');
+  if (saved && saved.id && saved.email === email) { ROOT_ID = saved.id; return; }
+  const q = encodeURIComponent(`name = 'SENTRA' and mimeType = '${FOLDER}' and 'root' in parents and 'me' in owners and trashed = false`);
+  const found = ((await (await gfetch(`${API}/files?q=${q}&fields=files(id,createdTime)&orderBy=createdTime`)).json()).files) || [];
+  let id = (found.find(f => f.id === CFG.knownRoot) || found[0] || {}).id;
+  if (!id) {
+    id = (await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'SENTRA', mimeType: FOLDER, parents: ['root'] })).id;
+    for (const n of CFG.defaultSections) await driveJSON(`${API}/files?fields=id`, 'POST', { name: n, mimeType: FOLDER, parents: [id] });
+  }
+  if (id !== ROOT_ID) { S.sections = []; S.files = {}; }
+  ROOT_ID = id;
+  localStorage.setItem(LS.root, JSON.stringify({ id, email }));
+}
+
+/* ------------------------------------------------------------------ Drive actions */
+async function refreshAll(silent = false) {
+  if (!navigator.onLine) { if (!silent) toast('You are offline — showing saved copy'); return; }
+  S.loading = true; render();
+  try {
+    await ensureRoot();
+    const children = await listChildren(ROOT_ID);
+    S.sections = children.filter(c => c.mimeType === FOLDER).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1' }));
+    try { S.rootViewOnly = ((await (await gfetch(`${API}/files/${ROOT_ID}?fields=properties`)).json()).properties || {}).sentraViewOnly === '1'; } catch {}
+    const loose = children.filter(c => c.mimeType !== FOLDER);
+    const files = {};
+    await Promise.all(S.sections.map(async s => { files[s.id] = await listChildren(s.id); }));
+    if (loose.length) files[ROOT_ID] = loose;
+    S.files = files; S.listedAt = Date.now();
+    await saveListing();
+    S.syncError = '';
+    loadShared().catch(() => {});
+  } catch (e) {
+    if (e instanceof AuthError) { S.needSignIn = true; S.syncError = 'signin'; } else { S.syncError = e.message || 'error'; if (!silent) toast('Could not load: ' + e.message); }
+  } finally { S.loading = false; render(); }
+}
+async function download(file) {
+  const cached = await cacheGet(file); if (cached) return cached;
+  if (!navigator.onLine) throw new Error('This document is not saved on this phone yet. Connect to the internet once to open it.');
+  let res;
+  if ((file.mimeType || '').startsWith('application/vnd.google-apps')) res = await gfetch(`${API}/files/${file.id}/export?mimeType=application/pdf`);
+  else res = await gfetch(`${API}/files/${file.id}?alt=media`);
+  const blob = await res.blob();
+  const typed = blob.type ? blob : new Blob([blob], { type: file.mimeType });
+  await cachePut(file, typed).catch(() => {});
+  S.offlineIds.add(file.id);
+  return typed;
+}
+async function uploadBlob(blob, name, parentId, onProgress) {
+  const meta = { name, parents: [parentId] };
+  if (blob.size <= 4.5 * 1048576) {
+    const boundary = 'sentra' + Math.random().toString(16).slice(2);
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+      `--${boundary}\r\nContent-Type: ${blob.type || 'application/octet-stream'}\r\n\r\n`, blob, `\r\n--${boundary}--`]);
+    onProgress && onProgress(.3);
+    const r = await gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+    onProgress && onProgress(1);
+    return r.json();
+  }
+  const start = await gfetch(`${UPLOAD}/files?uploadType=resumable&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': blob.type || 'application/octet-stream' }, body: JSON.stringify(meta) });
+  const loc = start.headers.get('Location');
+  onProgress && onProgress(.2);
+  const r = await fetch(loc, { method: 'PUT', body: blob });
+  if (!r.ok) throw new Error('Upload failed (' + r.status + ')');
+  onProgress && onProgress(1);
+  return r.json();
+}
+async function driveJSON(url, method, body) {
+  const r = await gfetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  return r.status === 204 ? null : r.json();
+}
+const createFolder = (name) => driveJSON(`${API}/files?fields=id,name`, 'POST', { name, mimeType: FOLDER, parents: [ROOT_ID] });
+const renameItem = (id, name) => driveJSON(`${API}/files/${id}?fields=${FIELDS}`, 'PATCH', { name });
+const trashItem = (id) => driveJSON(`${API}/files/${id}?fields=id`, 'PATCH', { trashed: true });
+const moveItem = (f, to) => driveJSON(`${API}/files/${f.id}?addParents=${to}&removeParents=${(f.parents || []).join(',')}&fields=${FIELDS}`, 'PATCH', {});
+const copyItem = (f, to) => driveJSON(`${API}/files/${f.id}/copy?fields=${FIELDS}`, 'POST', { name: f.name, parents: [to] });
+
+/* ------------------------------------------------------------------ thumbnails (small previews, kept on the phone encrypted) */
+const THUMBS = new Map();      // id -> object URL (this session)
+const thumbFailed = new Set();
+let thumbQueue = [], thumbBusy = 0;
+const canThumb = (f) => /^image\/|application\/pdf|vnd\.google-apps\.(document|spreadsheet|presentation)/.test(f.mimeType || '');
+async function makeSmall(blob, max = 360) {
+  const bmp = await createImageBitmap(blob);
+  const sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', .78));
+}
+async function pdfFirstPage(blob) {
+  if (!window.pdfjsLib) { await loadScript(CFG.pdfjs); window.pdfjsLib.GlobalWorkerOptions.workerSrc = CFG.pdfWorker; }
+  const pdf = await window.pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
+  const page = await pdf.getPage(1); const vp0 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: 360 / Math.max(vp0.width, vp0.height) });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  return new Promise(r => c.toBlob(r, 'image/jpeg', .78));
+}
+async function fetchThumb(f) {
+  // 1) Google's own preview
+  if (f.thumbnailLink && token()) {
+    try {
+      const url = f.thumbnailLink.replace(/=s\d+$/, '=s400');
+      const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token() } });
+      if (r.ok) { const b = await r.blob(); if (b.size && b.type.startsWith('image/')) return b; }
+    } catch {}
+  }
+  // 2) Make one from the document itself (uses the saved copy when there is one)
+  let blob = await cacheGet(f);
+  if (!blob) {
+    if (!navigator.onLine || !token() || Number(f.size || 0) > 12 * 1048576 || (f.mimeType || '').startsWith('application/vnd.google-apps')) return null;
+    blob = await (await gfetch(`${API}/files/${f.id}?alt=media`)).blob();
+  }
+  const type = blob.type || f.mimeType || '';
+  if (type.startsWith('image/')) return makeSmall(blob);
+  if (type === 'application/pdf') return pdfFirstPage(blob);
+  return null;
+}
+async function getThumb(f) {
+  if (THUMBS.has(f.id)) return THUMBS.get(f.id);
+  const key = 'thumb:' + f.id;
+  const rec = await idbGet('meta', key);
+  if (rec && (!rec.modified || rec.modified === f.modifiedTime || !navigator.onLine)) {
+    try { const u = URL.createObjectURL(new Blob([await open(rec)], { type: 'image/jpeg' })); THUMBS.set(f.id, u); return u; } catch {}
+  }
+  const b = await fetchThumb(f); if (!b) return null;
+  const { iv, ct } = await seal(await b.arrayBuffer());
+  await idbPut('meta', key, { iv, ct, modified: f.modifiedTime });
+  const u = URL.createObjectURL(b); THUMBS.set(f.id, u); return u;
+}
+function paintThumb(id, url) {
+  document.querySelectorAll(`[data-thumb="${id}"]`).forEach(el => { if (!el.querySelector('img')) el.innerHTML = `<img src="${url}" alt="" loading="lazy">`; });
+}
+function loadThumbs() {
+  const els = [...document.querySelectorAll('[data-thumb]')].filter(el => !el.querySelector('img'));
+  const ids = new Set();
+  for (const el of els) {
+    const id = el.dataset.thumb; if (ids.has(id) || thumbFailed.has(id)) continue; ids.add(id);
+    if (THUMBS.has(id)) { paintThumb(id, THUMBS.get(id)); continue; }
+    const f = findFile(id); if (f && canThumb(f) && !thumbQueue.some(x => x.id === id)) thumbQueue.push(f);
+  }
+  pumpThumbs();
+}
+function pumpThumbs() {
+  while (thumbBusy < 3 && thumbQueue.length && AES) {
+    const f = thumbQueue.shift(); thumbBusy++;
+    getThumb(f).then(u => { if (u) paintThumb(f.id, u); else thumbFailed.add(f.id); })
+      .catch(() => thumbFailed.add(f.id))
+      .finally(() => { thumbBusy--; pumpThumbs(); });
+  }
+}
+
+/* ------------------------------------------------------------------ offline upload queue */
+async function countPending() { S.pending = (await idbKeys('queue').catch(() => [])).length; }
+async function queueUpload(blob, name, parentId) {
+  const { iv, ct } = await seal(await blob.arrayBuffer());
+  await idbPut('queue', Date.now() + '-' + Math.random().toString(16).slice(2), { iv, ct, mime: blob.type, name, parentId });
+  await countPending();
+}
+async function flushQueue() {
+  if (!navigator.onLine || !token() || !AES) return;
+  const keys = await idbKeys('queue'); if (!keys.length) return;
+  let n = 0;
+  for (const k of keys) {
+    const rec = await idbGet('queue', k);
+    try {
+      const blob = new Blob([await open(rec)], { type: rec.mime });
+      const f = await uploadBlob(blob, rec.name, rec.parentId);
+      await cachePut(f, blob).catch(() => {});
+      await idbDel('queue', k); n++;
+    } catch (e) { if (e instanceof AuthError) break; }
+  }
+  await countPending();
+  if (n) { toast(`${n} document${n > 1 ? 's' : ''} uploaded to Drive`); refreshAll(true); } else render();
+}
+
+/* ------------------------------------------------------------------ PIN & locking */
+const pinState = () => JSON.parse(localStorage.getItem(LS.pin) || 'null');
+async function createPin(pin) {
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const bits = await deriveBits(pin, salt);
+  localStorage.setItem(LS.pin, JSON.stringify({ salt, check: b64(bits.slice(0, 32)) }));
+  await unlockWith(bits.slice(32));
+}
+async function verifyPin(pin) {
+  const p = pinState(); const bits = await deriveBits(pin, p.salt);
+  if (b64(bits.slice(0, 32)) !== p.check) return false;
+  await unlockWith(bits.slice(32)); return true;
+}
+async function unlockWith(raw) {
+  AES = await importAes(raw);
+  sessionStorage.setItem(SS.key, b64(raw));
+  sessionStorage.setItem(SS.unlockedAt, Date.now());
+  localStorage.removeItem(LS.fails); localStorage.removeItem(LS.lockUntil);
+}
+/* ------------------------------------------------------------------ Face ID (passkey + PRF: Face ID releases a secret that unlocks the PIN key) */
+const faceState = () => { try { return JSON.parse(localStorage.getItem(LS.faceid) || 'null'); } catch { return null; } };
+const faceSupported = () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+async function prfWrapKey(prfOut) {
+  const base = await crypto.subtle.importKey('raw', prfOut, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: enc.encode('sentra-faceid'), info: enc.encode('wrap') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function facePrf(credId, salt) {
+  const cred = await navigator.credentials.get({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required', timeout: 60000,
+    allowCredentials: [{ type: 'public-key', id: unb64(credId) }],
+    extensions: { prf: { eval: { first: unb64(salt) } } } } });
+  const r = cred.getClientExtensionResults();
+  const out = r && r.prf && r.prf.results && r.prf.results.first;
+  if (!out) throw new Error('noprf');
+  return out;
+}
+async function enableFaceId() {
+  if (!faceSupported()) return toast('Face ID is not available in this browser', 3500);
+  const rawB64 = sessionStorage.getItem(SS.key); if (!rawB64) return toast('Unlock with your PIN first');
+  const salt = b64(crypto.getRandomValues(new Uint8Array(32)));
+  let cred;
+  try {
+    cred = await navigator.credentials.create({ publicKey: {
+      rp: { name: 'SENTRA', id: location.hostname },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'SENTRA', displayName: 'SENTRA unlock' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+      timeout: 60000, extensions: { prf: { eval: { first: unb64(salt) } } } } });
+  } catch (e) { if (e.name !== 'NotAllowedError') toast('Could not turn on Face ID: ' + e.message, 4000); return; }
+  const credId = b64(cred.rawId);
+  const ext = cred.getClientExtensionResults() || {};
+  if (ext.prf && ext.prf.enabled === false) return faceUnsupportedNote();
+  let out = ext.prf && ext.prf.results && ext.prf.results.first;
+  try { if (!out) out = await facePrf(credId, salt); }
+  catch (e) { if (e.message === 'noprf') return faceUnsupportedNote(); if (e.name !== 'NotAllowedError') toast('Could not turn on Face ID: ' + e.message, 4000); return; }
+  const wk = await prfWrapKey(out);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wk, unb64(rawB64));
+  localStorage.setItem(LS.faceid, JSON.stringify({ credId, salt, iv: b64(iv), ct: b64(ct) }));
+  toast('Face ID is on ✓'); render();
+}
+function faceUnsupportedNote() {
+  sheet(`<h3>Face ID can't be used here</h3><p class="note">This iPhone or browser can't give SENTRA the secure Face ID unlock it needs. It works on <b>iOS 18 or newer</b>. Your PIN keeps working as normal.</p><div class="row"><button class="primary" data-a="close">OK</button></div>`);
+}
+function disableFaceId(quiet) { localStorage.removeItem(LS.faceid); if (!quiet) { toast('Face ID is off'); render(); } }
+async function unlockWithFace() {
+  const f = faceState(); if (!f) return false;
+  const out = await facePrf(f.credId, f.salt);
+  const wk = await prfWrapKey(out);
+  const raw = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(f.iv) }, wk, unb64(f.ct)));
+  await unlockWith(raw); return true;
+}
+function lockNow() {
+  AES = null; THUMBS.forEach(u => URL.revokeObjectURL(u)); THUMBS.clear(); thumbQueue = []; sessionStorage.removeItem(SS.key); sessionStorage.removeItem(SS.unlockedAt);
+  closeSheet(); closeViewer(); S.route = { name: 'home' }; window.scrollTo(0, 0); renderLock();
+}
+async function resumeFromSession() {
+  const k = sessionStorage.getItem(SS.key); const at = Number(sessionStorage.getItem(SS.unlockedAt) || 0);
+  const hiddenAt = Number(sessionStorage.getItem(SS.hiddenAt) || 0);
+  if (!k || !at) return false;
+  const redirecting = Date.now() - Number(sessionStorage.getItem(SS.redirecting) || 0) < 120000;
+  sessionStorage.removeItem(SS.redirecting);
+  if (!redirecting && hiddenAt && Date.now() - hiddenAt > lockAfterMs()) return false;
+  AES = await importAes(unb64(k)); return true;
+}
+const lockAfterMs = () => Number(localStorage.getItem(LS.lockAfter) ?? 60000);
+document.addEventListener('visibilitychange', () => {
+  const redirecting = Date.now() - Number(sessionStorage.getItem(SS.redirecting) || 0) < 120000;
+  if (document.hidden) { if (redirecting) return; sessionStorage.setItem(SS.hiddenAt, Date.now()); if (lockAfterMs() === 0 && AES) lockNow(); }
+  else {
+    const h = Number(sessionStorage.getItem(SS.hiddenAt) || 0);
+    sessionStorage.removeItem(SS.hiddenAt);
+    if (AES && h && Date.now() - h > lockAfterMs()) lockNow();
+    else if (AES) silentReconnect();
+  }
+});
+
+let lockKeyHandler = null;
+// static background decoration for the PIN screen (thin light curves + aurora waves)
+const LOCK_BG = `<svg class="lockbg top" viewBox="0 0 400 260" preserveAspectRatio="none" aria-hidden="true">
+  <path d="M-20 200 C 90 120, 180 150, 260 90 S 380 10, 430 -10" fill="none" stroke="#fff" stroke-opacity=".65" stroke-width="1.6"/>
+  <path d="M-20 160 C 70 90, 170 120, 250 60 S 370 -20, 430 -30" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="1.2"/>
+  <path d="M-20 235 C 60 175, 140 200, 230 140 S 360 60, 430 40" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1"/>
+</svg>
+<svg class="lockbg bottom" viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="lbg1" x1="0" x2="1"><stop offset="0" stop-color="#20C5D8" stop-opacity=".55"/><stop offset=".45" stop-color="#2878F0" stop-opacity=".35"/><stop offset="1" stop-color="#7657E8" stop-opacity=".25"/></linearGradient>
+    <linearGradient id="lbg2" x1="0" x2="1"><stop offset="0" stop-color="#7657E8" stop-opacity=".18"/><stop offset=".6" stop-color="#C44DEB" stop-opacity=".3"/><stop offset="1" stop-color="#F16B91" stop-opacity=".5"/></linearGradient>
+    <linearGradient id="lbg3" x1="0" x2="1"><stop offset="0" stop-color="#20C5D8" stop-opacity=".25"/><stop offset=".5" stop-color="#F16B91" stop-opacity=".25"/><stop offset="1" stop-color="#FF9B55" stop-opacity=".45"/></linearGradient>
+  </defs>
+  <path d="M0 120 C 90 70, 170 120, 260 110 S 360 60, 400 40 V200 H0z" fill="url(#lbg2)"/>
+  <path d="M0 140 C 80 100, 160 150, 250 150 S 350 120, 400 110 V200 H0z" fill="url(#lbg1)"/>
+  <path d="M0 175 C 100 150, 200 185, 300 170 S 380 150, 400 150 V200 H0z" fill="url(#lbg3)"/>
+  <path d="M0 140 C 80 100, 160 150, 250 150 S 350 120, 400 110" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="1.2"/>
+  <path d="M0 175 C 100 150, 200 185, 300 170 S 380 150, 400 150" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="1"/>
+</svg>`;
+function renderLock() {
+  const p = pinState();
+  const mode = p ? 'enter' : 'create';
+  let entered = '', first = null, busy = false;
+  const app = $('#app');
+  const keyboard = matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const draw = (msg = '', title) => {
+    const until = Number(localStorage.getItem(LS.lockUntil) || 0);
+    const waiting = until > Date.now();
+    app.innerHTML = `<div class="lockwrap">${LOCK_BG}
+      <div class="lock">
+        <div class="brand">
+          <img class="emblem" src="icons/emblem.png?v=${VERSION}" alt="SENTRA">
+          <div class="wm">SENTRA</div>
+          <p class="tag">Your Personal Document Space</p>
+        </div>
+        <div class="auth">
+          ${mode === 'enter' && faceState() ? `<button class="lockbadge face" data-k="face" aria-label="Unlock with Face ID">${ico('faceid')}</button>` : `<span class="lockbadge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3h.5A2.5 2.5 0 0 1 20 12.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5v-7A2.5 2.5 0 0 1 6.5 10zm2 0h6V7a3 3 0 0 0-6 0zm3 4a1.6 1.6 0 0 0-.8 3V19h1.6v-2a1.6 1.6 0 0 0-.8-3z" fill="currentColor"/></svg></span>`}
+          <h1 class="prompt">${esc(title || (mode === 'create' ? (first ? 'Type the same PIN again' : 'Create a 6-digit PIN') : 'Enter your PIN'))}</h1>
+          ${mode === 'enter' && faceState() && !title ? '<p class="facehint">or tap the face to use Face ID</p>' : ''}
+          <div class="dots" id="dots">${Array.from({ length: 6 }, (_, i) => `<span class="${i < entered.length ? 'on' : ''}"></span>`).join('')}</div>
+          <div class="err" id="err">${esc(waiting ? `Too many wrong tries. Wait ${Math.ceil((until - Date.now()) / 1000)}s` : msg)}</div>
+          <div class="pad">
+            ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button class="key" data-k="${n}" ${waiting ? 'disabled' : ''}>${n}</button>`).join('')}
+            <button class="ghost forgot" data-k="forgot">${mode === 'enter' ? 'Forgot?' : ''}</button>
+            <button class="key" data-k="0" ${waiting ? 'disabled' : ''}>0</button>
+            <button class="ghost del" data-k="del" aria-label="Delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="m12.5 9.5 5 5m0-5-5 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
+          </div>
+          ${keyboard ? '<p class="hint">You can also type your PIN on the keyboard</p>' : ''}
+        </div>
+      </div></div>`;
+    if (waiting) setTimeout(() => { if (!AES && $('.lock')) draw(); }, 1000);
+  };
+  const press = async (k) => {
+    if (busy) return;
+    if (Number(localStorage.getItem(LS.lockUntil) || 0) > Date.now()) return;
+    if (k === 'del') { entered = entered.slice(0, -1); return draw(); }
+    if (k === 'forgot') { if (mode === 'enter') forgotPin(); return; }
+    if (k === 'face') {
+      busy = true;
+      try { if (await unlockWithFace()) return done(); }
+      catch (e) { if (e.name !== 'NotAllowedError') draw(e.message === 'noprf' ? 'Face ID could not unlock. Use your PIN.' : 'Face ID did not work. Use your PIN.'); }
+      finally { busy = false; }
+      return;
+    }
+    if (entered.length >= 6) return;
+    entered += k; draw();
+    if (entered.length < 6) return;
+    busy = true; await sleep(80);
+    try {
+      if (mode === 'create') {
+        if (!first) { first = entered; entered = ''; return draw(); }
+        if (first !== entered) { first = null; entered = ''; shake(); return draw('PINs did not match — start again'); }
+        draw('', 'Setting up…'); await createPin(entered); return done();
+      }
+      draw('', 'Checking…');
+      if (await verifyPin(entered)) return done();
+      const fails = Number(localStorage.getItem(LS.fails) || 0) + 1; localStorage.setItem(LS.fails, fails);
+      if (fails >= 5) localStorage.setItem(LS.lockUntil, Date.now() + 30000 * Math.pow(2, fails - 5));
+      entered = ''; shake(); draw(fails >= 5 ? '' : `Wrong PIN (${5 - fails} tries left before a wait)`);
+    } finally { busy = false; }
+  };
+  const done = () => { app.onclick = null; document.removeEventListener('keydown', lockKeyHandler); lockKeyHandler = null; start(); };
+  draw();
+  if (mode === 'enter' && faceState() && !document.hidden) setTimeout(() => { if (!AES && !busy && !entered) press('face'); }, 350);
+  app.onclick = (e) => { const b = e.target.closest('button[data-k]'); if (b && !b.disabled) press(b.dataset.k); };
+  if (lockKeyHandler) document.removeEventListener('keydown', lockKeyHandler);
+  lockKeyHandler = (e) => {
+    if ($('#sheet-root').children.length || AES) return;
+    if (/^[0-9]$/.test(e.key)) { e.preventDefault(); press(e.key); }
+    else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); press('del'); }
+  };
+  document.addEventListener('keydown', lockKeyHandler);
+  function shake() { setTimeout(() => { const d = $('#dots'); d && d.classList.add('shake'); }, 0); }
+}
+async function forgotPin() {
+  const waiting = (await idbKeys('queue').catch(() => [])).length;
+  sheet(`
+    <h3>Forgot your PIN?</h3>
+    <p class="note">You can reset SENTRA on this phone. Your documents stay safe in Google Drive and come back after you connect again. Only the copies saved on this phone are removed.</p>
+    ${waiting ? `<div class="banner pending"><span class="grow"><b>⚠️ ${waiting} document${waiting > 1 ? 's are' : ' is'} still waiting to upload</b><br><small>${waiting > 1 ? 'They are' : 'It is'} only on this phone and will be lost if you reset. If you can, remember your PIN and upload ${waiting > 1 ? 'them' : 'it'} first.</small></span></div>` : ''}
+    <p class="note">After the reset you will create a new PIN and <b>sign in to Google again</b> to see your documents.</p>
+    <div class="row"><button data-a="close">Cancel</button><button class="danger" data-a="reset">${waiting ? 'Reset anyway' : 'Reset this phone'}</button></div>`,
+    async (a) => { if (a === 'reset') { await resetDevice(); location.reload(); } closeSheet(); });
+}
+async function resetDevice() {
+  for (const st of ['files', 'meta', 'queue']) await idbClear(st).catch(() => {});
+  Object.values(LS).forEach(k => localStorage.removeItem(k));
+  Object.values(SS).forEach(k => sessionStorage.removeItem(k));
+}
+
+/* ------------------------------------------------------------------ sheets */
+function sheet(html, onAction) {
+  const root = $('#sheet-root');
+  root.innerHTML = `<div class="backdrop"><div class="sheet"><div class="grab"></div>${html}</div></div>`;
+  const bd = $('.backdrop', root);
+  bd.addEventListener('click', (e) => {
+    if (e.target === bd) { if (bd.dataset.busy) return; return closeSheet(); }
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    if (b.dataset.a === 'close') return closeSheet();
+    onAction && onAction(b.dataset.a, b);
+  });
+  return bd;
+}
+function closeSheet() { $('#sheet-root').innerHTML = ''; }
+function ask(title, { value = '', placeholder = '', ok = 'Save', sub = '' } = {}) {
+  return new Promise(res => {
+    const bd = sheet(`<h3>${esc(title)}</h3>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}
+      <div class="field"><input id="askv" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off"></div>
+      <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="ok">${esc(ok)}</button></div>`,
+      (a) => { if (a === 'ok') { const v = $('#askv').value.trim(); closeSheet(); res(v || null); } });
+    const inp = $('#askv'); setTimeout(() => { inp.focus(); const dot = value.lastIndexOf('.'); inp.setSelectionRange(0, dot > 0 ? dot : value.length); }, 50);
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { const v = inp.value.trim(); closeSheet(); res(v || null); } });
+    bd.addEventListener('click', e => { if (e.target === bd || e.target.closest('[data-a=close]')) res(null); });
+  });
+}
+function confirmBox(title, text, okLabel = 'Delete') {
+  return new Promise(res => {
+    const bd = sheet(`<h3>${esc(title)}</h3><p class="note">${esc(text)}</p>
+      <div class="row"><button data-a="close">Cancel</button><button class="danger" data-a="ok">${esc(okLabel)}</button></div>`,
+      (a) => { if (a === 'ok') { closeSheet(); res(true); } });
+    bd.addEventListener('click', e => { if (e.target === bd || e.target.closest('[data-a=close]')) res(false); });
+  });
+}
+function pickSection(title, excludeId) {
+  return new Promise(res => {
+    const opts = S.sections.filter(s => s.id !== excludeId).map(s => `<button class="opt" data-a="s" data-id="${s.id}">${catIcon(s.name).html}${esc(s.name)}</button>`).join('');
+    const bd = sheet(`<h3>${esc(title)}</h3>${opts}`, (a, b) => { if (a === 's') { closeSheet(); res(b.dataset.id); } });
+    bd.addEventListener('click', e => { if (e.target === bd) res(null); });
+  });
+}
+
+/* ------------------------------------------------------------------ rendering */
+function render() {
+  if (!AES) return;
+  const r = S.route;
+  const y = window.scrollY;
+  if (r.name === 'home') renderHome();
+  else if (r.name === 'section') renderSection(r.id);
+  else if (r.name === 'settings') renderSettings();
+  else if (r.name === 'shared') renderShared();
+  if (S._keepScroll) window.scrollTo(0, y);
+  S._keepScroll = true;
+  const t = $('.topbar'); t && t.classList.toggle('scrolled', window.scrollY > 4);
+  loadThumbs();
+}
+function go(route) { S.route = route; S._keepScroll = false; S.filter = 'all'; S.sel = null; window.scrollTo(0, 0); render(); }
+function viewToggle(key, current) {
+  if (key === 'homeView') return `<div class="seg" role="group" aria-label="Layout">${[['carousel', 'carousel', '3D carousel'], ['grid', 'grid', 'Cards'], ['small', 'small', 'Small squares'], ['list', 'list', 'List']].map(([v, ic, l]) =>
+    `<button class="${current === v ? 'on' : ''}" data-view="${key}:${v}" aria-label="${l}">${ico(ic)}</button>`).join('')}</div>`;
+  return `<div class="seg" role="group" aria-label="View">
+    <button class="${current === 'list' ? 'on' : ''}" data-view="${key}:list" aria-label="List view">${ico('list')}</button>
+    <button class="${current === 'grid' ? 'on' : ''}" data-view="${key}:grid" aria-label="Grid view">${ico('grid')}</button></div>`;
+}
+function pendingBanner() {
+  if (!S.pending) return '';
+  return `<div class="banner pending"><span class="grow"><b>Waiting to upload: ${S.pending}</b><br><small>Saved on this phone only. Keep SENTRA open with internet to send ${S.pending > 1 ? 'them' : 'it'} to Drive.</small></span>${navigator.onLine && token() ? '<button data-act="flush">Upload now</button>' : ''}</div>`;
+}
+function statusLine() {
+  const when = S.listedAt ? new Date(S.listedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  let cls, icon, text;
+  if (!navigator.onLine) { cls = 'off'; icon = 'cloud'; text = 'Offline · showing documents saved on this phone'; }
+  else if (S.loading) { cls = 'sync'; icon = 'refresh'; text = 'Syncing with Google Drive…'; }
+  else if (!token()) { cls = 'off'; icon = 'cloud'; text = 'Not connected to Google Drive' + (when ? ` · last synced ${when}` : ''); }
+  else if (S.syncError) { cls = 'fail'; icon = 'x'; text = 'Sync failed · tap ⟳ to try again'; }
+  else if (S.listedAt) { cls = 'ok'; icon = 'check'; text = `Synced with Google Drive · ${when}`; }
+  else return '';
+  return `<div class="status"><span class="dot ${cls}">${ico(icon)}</span>${esc(text)}</div>`;
+}
+function signInBanner() {
+  if (token() || !navigator.onLine) return '';
+  const first = !localStorage.getItem(LS.consented);
+  return `<div class="banner"><span class="grow"><b>${first ? 'Connect your Google Drive' : 'Reconnect to Google Drive'}</b><br><small>${first ? 'SENTRA keeps your documents in your own Drive.' : 'Google asks SENTRA to sign in again from time to time.'}</small></span><button data-act="signin">${first ? 'Connect' : 'Reconnect'}</button></div>`;
+}
+function allFiles() { return Object.entries(S.files).flatMap(([fid, list]) => list.map(f => ({ ...f, _sec: fid }))); }
+function sectionName(id) { if (S.sharedNames && S.sharedNames[id]) return S.sharedNames[id]; return ROOT_ID && id === ROOT_ID ? 'Unsorted' : (S.sections.find(s => s.id === id) || {}).name || ''; }
+
+function thumbBox(f, cls) {
+  return `<div class="${cls}" ${canThumb(f) ? `data-thumb="${f.id}"` : ''}>${THUMBS.has(f.id) ? `<img src="${THUMBS.get(f.id)}" alt="">` : fileIcon(f)}</div>`;
+}
+const selBox = (f) => S.sel ? `<span class="selbox ${S.sel.has(f.id) ? 'on' : ''}">${ico('check')}</span>` : '';
+function fileRow(f, showSection = false) {
+  const off = S.offlineIds.has(f.id);
+  const bits = [showSection ? esc(sectionName(f._sec)) : '', esc(typeLabel(f)), fmtSize(f.size), fmtDate(f.modifiedTime)].filter(Boolean).join(' · ');
+  return `<div class="file ${S.sel && S.sel.has(f.id) ? 'picked' : ''}" data-open="${f.id}">
+    ${selBox(f)}${thumbBox(f, 'ic')}
+    <div class="meta"><div class="t">${esc(f.name)}</div>
+      <div class="s"><span>${bits}</span>${off ? '<span class="badge">Offline</span>' : ''}</div></div>
+    ${S.sel ? '' : `<button class="more" data-more="${f.id}" aria-label="More options">${ico('more')}</button>`}</div>`;
+}
+function fileCard(f) {
+  const off = S.offlineIds.has(f.id);
+  return `<div class="fcard ${S.sel && S.sel.has(f.id) ? 'picked' : ''}" data-open="${f.id}">
+    ${thumbBox(f, 'th')}${selBox(f)}
+    <div class="cap"><div class="nm">${esc(f.name)}</div>${S.sel ? '' : `<button class="more" data-more="${f.id}" aria-label="More options">${ico('more')}</button>`}</div>
+    ${off ? '<span class="offdot" title="Saved on this phone"></span>' : ''}</div>`;
+}
+function bottomNav(active) {
+  return `<nav class="bnav">
+    <button class="${active === 'home' ? 'on' : ''}" data-act="nav-home">${ico('home')}<span>Home</span></button>
+    <button class="${active === 'shared' ? 'on' : ''}" data-act="nav-shared">${ico('users')}<span>Shared</span></button>
+    <button class="${active === 'settings' ? 'on' : ''}" data-act="settings">${ico('gear')}<span>Settings</span></button></nav>`;
+}
+function greeting() {
+  const h = new Date().getHours();
+  const part = h < 5 ? 'Good Evening' : h < 12 ? 'Good Morning' : h < 17 ? 'Good Afternoon' : 'Good Evening';
+  const user = JSON.parse(localStorage.getItem(LS.user) || 'null');
+  const first = user && user.name ? user.name.split(' ')[0] : '';
+  return `<div class="hello"><h1>${part}${first ? `, <b>${esc(first)}</b>` : ''}</h1><p>Your documents, organised and accessible.</p></div>`;
+}
+function fmtGB(n) { const g = n / 1073741824; return g >= 10 ? g.toFixed(0) + ' GB' : g >= 1 ? g.toFixed(1) + ' GB' : (n / 1048576).toFixed(0) + ' MB'; }
+function overview() {
+  const total = allFiles().length;
+  const q = JSON.parse(localStorage.getItem(LS.quota) || 'null');
+  const right = q && q.limit
+    ? `<div class="part"><span class="oic">${ico('cloud')}</span><div style="flex:1;min-width:0">
+        <div class="big">${fmtGB(q.usage)}</div><div class="lbl">of ${fmtGB(q.limit)} used</div>
+        <div class="bar"><i style="width:${Math.max(2, Math.min(100, q.usage / q.limit * 100)).toFixed(1)}%"></i></div></div></div>`
+    : q ? `<div class="part"><span class="oic">${ico('cloud')}</span><div><div class="big">${fmtGB(q.usage)}</div><div class="lbl">Drive storage used</div></div></div>` : '';
+  return `<div class="overview"><div class="part"><span class="oic">${ico('doc')}</span><div><div class="big">${total}</div><div class="lbl">Documents</div></div></div>${right ? '<span class="sep"></span>' + right : ''}</div>`;
+}
+
+function setupCarousel() {
+  const el = $('#carousel'); if (!el) return;
+  const cards = [...el.children], dots = [...($('#cdots') || { children: [] }).children];
+  let raf = 0;
+  const paint = () => {
+    raf = 0;
+    const mid = el.scrollLeft + el.clientWidth / 2; let best = 0, bd = 1e9;
+    cards.forEach((c, i) => {
+      const d = (c.offsetLeft + c.offsetWidth / 2 - mid) / c.offsetWidth;
+      const a = Math.max(-1.4, Math.min(1.4, d));
+      c.style.transform = `perspective(900px) rotateY(${-a * 28}deg) scale(${1 - Math.min(Math.abs(a), 1) * 0.14})`;
+      c.style.opacity = String(1 - Math.min(Math.abs(a), 1.4) * 0.35);
+      c.style.zIndex = String(100 - Math.round(Math.abs(a) * 10));
+      if (Math.abs(d) < bd) { bd = Math.abs(d); best = i; }
+    });
+    dots.forEach((t, i) => t.classList.toggle('on', i === best));
+    S.carX = el.scrollLeft;
+  };
+  el.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(paint); }, { passive: true });
+  if (S.carX) el.scrollLeft = S.carX;
+  paint();
+}
+function renderHome() {
+  const q = S.query.trim().toLowerCase();
+  let body;
+  if (q) {
+    const rh = S.remoteHits && S.remoteHits.q === q ? S.remoteHits.ids : null;
+    const hits = allFiles().filter(f => f.name.toLowerCase().includes(q) || detailText(f).toLowerCase().includes(q) || (S.ocr.get(f.id) || '').toLowerCase().includes(q) || (rh && rh.has(f.id)));
+    body = `<div class="headrow"><h3>Results</h3><span class="cnt">${hits.length} found</span></div>` +
+      (hits.length ? `<div class="list">${hits.map(f => fileRow(f, true)).join('')}</div>` : `<div class="empty">No documents match “${esc(S.query)}”.</div>`);
+  } else if (!S.sections.length) {
+    body = S.loading ? '<div class="spinner"></div>' : `<div class="empty">${token() ? 'No categories yet.' : 'Connect to Google Drive to load your documents.'}</div>`;
+  } else {
+    const loose = (S.files[ROOT_ID] || []).length;
+    const hv = view('homeView', 'grid');
+    const items = S.sections.map(s => ({ id: s.id, name: s.name, n: (S.files[s.id] || []).length, shared: s.shared }));
+    if (loose) items.push({ id: ROOT_ID, name: 'Unsorted', n: loose });
+    const head = `<div class="headrow"><h3>Categories</h3>${viewToggle('homeView', hv)}</div>`;
+    if (hv === 'list') {
+      body = head + `<div class="list">${items.map(c => `<div class="file secrow" data-sec-open="${c.id}">${catIcon(c.name).html}
+          <div class="meta"><div class="t">${esc(c.name)}</div><div class="s">${c.n} document${c.n === 1 ? '' : 's'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}
+        <button class="file secrow addrow" data-act="newsec"><span class="cic" style="--c:var(--muted);--cb:var(--bg2)">${ico('plus')}</span><div class="meta"><div class="t" style="color:var(--muted)">New category</div></div></button></div>`;
+    } else if (hv === 'small') {
+      body = head + `<div class="smallgrid">${items.map(c => { const l = catIcon(c.name); return `
+        <button class="ssec" style="${l.style}" data-sec-open="${c.id}">${l.html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n}</span></button>`; }).join('')}
+        <button class="ssec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New</span></button></div>`;
+    } else if (hv === 'carousel') {
+      body = head + `<div class="carousel" id="carousel">${items.map(c => { const l = catIcon(c.name); return `
+        <button class="csec" style="${l.style}" data-sec-open="${c.id}"><span class="cglow"></span>${l.html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n} document${c.n === 1 ? '' : 's'}</span><span class="open">Open ${ico('right')}</span></button>`; }).join('')}
+        <button class="csec add" data-act="newsec">${'<span class="cic">' + ico('plus') + '</span>'}<span class="nm">New category</span></button></div>
+        <div class="cdots" id="cdots">${items.concat([0]).map((_, i) => `<i data-i="${i}"></i>`).join('')}</div>`;
+    } else {
+      body = head + `<div class="grid">${items.map(c => { const l = catIcon(c.name); return `
+        <button class="sec" style="${l.style}" data-sec-open="${c.id}">${l.html}${c.shared ? `<span class="shb" title="Shared">${ico('users')}</span>` : ''}
+          <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${c.n} document${c.n === 1 ? '' : 's'}</div></span></button>`; }).join('')}
+        <button class="sec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm" style="color:var(--muted)">New category</span></button></div>`;
+    }
+  }
+  $('#app').innerHTML = `<div class="screen">
+    <div class="topbar homebar"><div class="brandmark"><img src="icons/emblem-128.png?v=${VERSION}" alt=""><span>SENTRA</span></div>
+      <button class="iconbtn" data-act="focussearch" aria-label="Search">${ico('search')}</button>
+      <button class="iconbtn" data-act="refresh" aria-label="Refresh">${ico('refresh')}</button></div>
+    <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}
+      ${q ? '' : greeting() + overview()}
+      <div class="search">${ico('search')}<input id="q" type="search" placeholder="Search all documents" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search">${q ? `<button class="clear" data-act="clearsearch" aria-label="Clear">${ico('x')}</button>` : ''}</div>
+      ${statusLine()}
+      ${body}</div>${bottomNav('home')}</div>`;
+  setupCarousel();
+  const qi = $('#q');
+  qi.addEventListener('input', () => { S.query = qi.value; driveSearch(S.query.trim().toLowerCase()); const pos = qi.selectionStart; renderHome(); loadThumbs(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); });
+}
+
+const FILTERS = [['all', 'All', null], ['pdf', 'PDF', 'pdf'], ['img', 'Images', 'image'], ['txt', 'Text', 'text'], ['other', 'Other', 'file']];
+const SORTS = [['modified', 'Date Modified'], ['name', 'Name'], ['created', 'Date Created'], ['size', 'File Size'], ['type', 'File Type']];
+const filterKind = (f) => { const k = kindOf(f); return k === 'pdf' ? 'pdf' : k === 'img' ? 'img' : (k === 'txt' || k === 'doc') ? 'txt' : 'other'; };
+function sortList(list) {
+  const by = localStorage.getItem(LS.sort) || 'modified';
+  const t = (d) => new Date(d || 0).getTime();
+  const cmp = {
+    name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+    modified: (a, b) => t(b.modifiedTime) - t(a.modifiedTime),
+    created: (a, b) => t(b.createdTime) - t(a.createdTime),
+    size: (a, b) => Number(b.size || 0) - Number(a.size || 0),
+    type: (a, b) => kindOf(a).localeCompare(kindOf(b)) || a.name.localeCompare(b.name),
+  }[by];
+  return list.slice().sort(cmp);
+}
+function renderSection(id) {
+  const shr = !!S.route.shared;
+  const folder = shr ? (S.shared || []).find(x => x.id === id) || {} : null;
+  const isRoot = id === ROOT_ID || shr;
+  const name = shr ? (folder.name === 'SENTRA' ? 'Everything' : folder.name || 'Shared') : sectionName(id) || 'Category';
+  const loadingShared = shr && !S.sfiles[id];
+  const all = ((shr ? S.sfiles[id] : S.files[id]) || []).map(f => ({ ...f, _sec: id }));
+  const present = new Set(all.map(filterKind));
+  const filt = S.filter && S.filter !== 'all' && present.has(S.filter) ? S.filter : 'all';
+  const files = sortList(filt === 'all' ? all : all.filter(f => filterKind(f) === filt));
+  const iv = view('innerView', 'list');
+  const sortLabel = (SORTS.find(([k]) => k === (localStorage.getItem(LS.sort) || 'modified')) || SORTS[0])[1];
+  const chips = all.length ? `<div class="chips">${FILTERS.filter(([k]) => k === 'all' || present.has(k)).map(([k, l, ic]) =>
+    `<button class="chip ${filt === k ? 'on' : ''}" data-filter="${k}">${ic ? ico(ic) : ''}${l}</button>`).join('')}</div>
+    <div class="tools"><button class="sortbtn" data-act="sort">Sort by: <b>${sortLabel}</b>${ico('down')}</button>${viewToggle('innerView', iv)}</div>` : '';
+  const listHtml = loadingShared ? '<div class="spinner"></div>' : !all.length ? `<div class="empty">No documents here yet.${shr ? '' : '<br>Tap <b>＋</b> to add one.'}</div>`
+    : iv === 'grid' ? `<div class="fgrid">${files.map(fileCard).join('')}</div>` : `<div class="list">${files.map(f => fileRow(f)).join('')}</div>`;
+  $('#app').innerHTML = `<div class="screen">
+    ${S.sel ? `<div class="topbar selbar"><button class="txtbtn" data-act="selcancel">Cancel</button><h2>${S.sel.size ? S.sel.size + ' selected' : 'Select documents'}</h2>
+      <button class="txtbtn" data-act="selall" data-ids="${files.map(f => f.id).join(',')}">${files.length && files.every(f => S.sel.has(f.id)) ? 'Select none' : 'Select all'}</button></div>`
+    : `<div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>${esc(name)}</h2>
+      ${all.length && !shr ? `<button class="iconbtn" data-act="selstart" aria-label="Select documents">${ico('checks')}</button>` : ''}
+      ${isRoot ? '' : `<button class="iconbtn" data-act="secmenu" aria-label="Category options">${ico('more')}</button>`}</div>`}
+    <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}${shr ? `<div class="status"><span class="dot ok">${ico('users')}</span>Shared by ${esc(((folder.owners || [])[0] || {}).displayName || 'someone')} · <span class="acc ${accessOf(folder)}">${LEVELS[accessOf(folder)].label}</span></div>` : statusLine()}
+      ${chips}${listHtml}
+    </div>
+    ${S.sel ? `<nav class="selactions">${[['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
+      `<button class="${a === 'delete' ? 'danger' : ''}" data-bulk="${a}" ${S.sel.size ? '' : 'disabled'}>${ico(ic)}<span>${l}</span></button>`).join('')}</nav>`
+    : (!shr || caps(folder).canAddChildren) ? `<button class="fab" data-act="add" aria-label="Add document">${ico('plus')}</button>` : ''}</div>`;
+}
+
+function renderSettings() {
+  const user = JSON.parse(localStorage.getItem(LS.user) || 'null');
+  const la = lockAfterMs();
+  const laLabel = la === 0 ? 'Immediately' : la / 60000 + ' min';
+  const theme = localStorage.getItem(LS.theme) || 'system';
+  const opt = (act, icon, label, v = '', cls = '') => `<button class="opt ${cls}" data-act="${act}"><span class="oi">${ico(icon)}</span>${label}${v ? `<span class="v">${v}</span>` : ''}</button>`;
+  $('#app').innerHTML = `<div class="screen">
+    <div class="topbar"><h2 style="font-size:24px">Settings</h2></div>
+    <div class="content settings">${updateBanner()}
+      ${user ? `<div class="account"><span class="av">${esc((user.name || user.email || '?')[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(user.name || '')}</div><div class="em">${esc(user.email || '')}</div></div></div>` : ''}
+      <div class="label">Appearance</div>
+      <div class="themeseg">${[['system', 'phone', 'System'], ['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, ic, l]) =>
+        `<button class="${theme === k ? 'on' : ''}" data-settheme="${k}">${ico(ic)}${l}</button>`).join('')}</div>
+      <div class="label">Security</div>
+      <div class="group">${faceSupported() ? opt('faceid', 'faceid', 'Face ID unlock', faceState() ? 'On' : 'Off') : ''}${opt('changepin', 'hash', 'Change PIN')}${opt('lockafter', 'clock', 'Lock when I leave', laLabel)}${opt('locknow', 'lock', 'Lock now')}</div>
+      <div class="label">Offline</div>
+      <div class="group">${opt('alloffline', 'download', 'Save all on this phone', S.offlineIds.size + ' saved')}${opt('clearoffline', 'trash', 'Remove offline copies')}</div>
+      <div class="label">Sharing</div>
+      <div class="group">${opt('nav-shared', 'users', 'People & sharing', people().length ? people().length + ' people' : '')}${opt('invite', 'send', 'Invite a friend to use SENTRA')}</div>
+      <div class="label">Google Drive</div>
+      <div class="group"><a class="opt" href="https://drive.google.com/drive/folders/${ROOT_ID}" target="_blank" rel="noopener"><span class="oi">${ico('external')}</span>Open SENTRA folder in Drive</a>${token() ? opt('signout', 'logout', 'Disconnect Google', '', 'danger') : opt('signin', 'cloud', 'Connect Google Drive')}</div>
+      <div class="label">App</div>
+      <div class="group">${opt('update', 'sparkle', UPDATE ? 'Update to v' + esc(UPDATE.version) : 'Check for updates', 'v' + VERSION)}</div>
+      <p class="note">Your documents are stored in your Google Drive, in the “SENTRA” folder. Copies saved on this phone are encrypted with a key made from your PIN.</p>
+    </div>${bottomNav('settings')}</div>`;
+}
+
+/* ------------------------------------------------------------------ viewer */
+let viewerUrl = null, VIEWER_HOOK = null;
+function closeViewer() { VIEWER_HOOK = null; const v = $('.viewer'); if (v) v.remove(); if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; } }
+async function openFile(f) {
+  closeViewer();
+  const v = document.createElement('div'); v.className = 'viewer';
+  v.innerHTML = `<div class="vbar"><button class="iconbtn" data-v="close" aria-label="Close">${ico('x')}</button><div class="t">${esc(f.name)}</div><button class="iconbtn" data-v="share" aria-label="Send">${ico('send')}</button><button class="iconbtn" data-v="more" aria-label="More options">${ico('more')}</button></div><div class="vbody"><div class="spinner"></div></div>`;
+  document.body.appendChild(v);
+  let blob = null;
+  v.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-v]'); if (b) {
+      if (b.dataset.v === 'close') closeViewer();
+      if (b.dataset.v === 'share') blob ? shareBlob(blob, f.name) : toast('Still loading…');
+      if (b.dataset.v === 'more') fileMenu(f);
+      if (b.dataset.v === 'read') readFlow(f, saved);
+      if (b.dataset.v === 'details') { const d = readProps(f); editDetails(f, d.type || 'other', { ...d.fields }, d.extras, saved); }
+      if (b.dataset.v === 'alltext') allTextSheet(f, saved);
+    }
+    const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy);
+    if (e.target.tagName === 'IMG') e.target.classList.toggle('zoom');
+  });
+  const body = $('.vbody', v);
+  const paintCard = () => { const old = $('.dcard', v); const html = detailsCard(f); if (old) { if (html) old.outerHTML = html; else old.remove(); } else if (html) body.insertAdjacentHTML('afterbegin', html); };
+  const saved = (u) => { f = u; paintCard(); };
+  VIEWER_HOOK = { id: f.id, saved };
+  if (isShared(f) && !caps(f).canDownload) {
+    const sb = $('[data-v="share"]', v); if (sb) sb.remove();
+    await viewOnlyPreview(f, body); paintCard(); return;
+  }
+  try {
+    blob = await download(f);
+    if (!document.body.contains(v)) return;
+    const type = blob.type || f.mimeType || '';
+    if (type.startsWith('image/')) {
+      viewerUrl = URL.createObjectURL(blob); body.innerHTML = `<img src="${viewerUrl}" alt="">`;
+    } else if (type === 'application/pdf') {
+      await renderPdf(blob, body);
+    } else if (type.startsWith('text/')) {
+      body.innerHTML = `<pre>${esc(await blob.text())}</pre>`;
+    } else {
+      body.innerHTML = `<div class="empty">This type of file can't be shown inside SENTRA.<br><br>
+        <button class="bigbtn" data-v="share">Send / open in another app</button><br><br>
+        ${f.webViewLink ? `<a class="linkbtn" href="${esc(f.webViewLink)}" target="_blank" rel="noopener">Open in Google Drive</a>` : ''}</div>`;
+    }
+    paintCard();
+    render();
+  } catch (e) {
+    if (isShared(f) && !(e instanceof AuthError)) return viewOnlyPreview(f, body);
+    if (e instanceof AuthError) { body.innerHTML = `<div class="empty">Google sign-in has expired.<br><br><button class="bigbtn" id="reauth">Reconnect</button></div>`; $('#reauth').onclick = () => signIn(); }
+    else body.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); }); }
+async function renderPdf(blob, body) {
+  if (!window.pdfjsLib) { await loadScript(CFG.pdfjs); window.pdfjsLib.GlobalWorkerOptions.workerSrc = CFG.pdfWorker; }
+  const pdf = await window.pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
+  body.innerHTML = '';
+  const width = Math.min(body.clientWidth - 20, 900); const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const vp0 = page.getViewport({ scale: 1 }); const scale = (width / vp0.width) * dpr;
+    const vp = page.getViewport({ scale });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    body.appendChild(c);
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  }
+}
+async function shareBlob(blob, name) {
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); } catch (e) { if (e.name !== 'AbortError') toast('Could not share: ' + e.message); }
+  } else {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+}
+
+/* ------------------------------------------------------------------ menus & actions */
+function findFile(id) {
+  for (const [sec, list] of Object.entries(S.files)) { const f = list.find(x => x.id === id); if (f) return { ...f, _sec: sec }; }
+  for (const [sec, list] of Object.entries(S.sfiles || {})) { const f = list.find(x => x.id === id); if (f) return { ...f, _sec: sec }; }
+  const f = (S.shared || []).find(x => x.id === id && x.mimeType !== FOLDER); if (f) return { ...f, _sec: 'shared' };
+  return null;
+}
+function fileMenu(f) {
+  const sh = isShared(f), c = caps(f);
+  const o = (a, icon, label, cls = '') => `<button class="opt ${cls}" data-a="${a}"><span class="oi">${ico(icon)}</span>${label}</button>`;
+  sheet(`<h3>${esc(f.name)}</h3><p class="sub">${sh ? `Shared by ${esc(((f.owners || [])[0] || {}).displayName || 'someone')} · ${LEVELS[accessOf(f)].label}` : esc(sectionName(f._sec))} · ${fmtSize(f.size)}</p>
+    ${o('open', 'eye', 'Open')}
+    ${(!sh || c.canEdit) ? (readProps(f).type ? o('details', 'scan', 'View details') : (['img', 'pdf'].includes(kindOf(f)) ? o('details', 'scan', 'Read details') : '')) : (readProps(f).type ? o('details', 'scan', 'View details') : '')}
+    ${sh ? '' : o('share', 'users', 'Share with someone…')}
+    ${c.canDownload ? o('send', 'send', 'Send to someone') : ''}
+    ${(!sh || c.canRename) ? o('rename', 'edit', 'Rename') : ''}
+    ${sh ? '' : o('move', 'move', 'Move to another category')}
+    ${c.canDownload ? o('copy', 'copy', sh ? 'Copy to my categories' : 'Copy to another category') : ''}
+    ${c.canDownload ? o('offline', 'download', S.offlineIds.has(f.id) ? 'Saved on this phone ✓' : 'Save on this phone') : ''}
+    ${(!sh || c.canTrash) ? o('delete', 'trash', 'Delete', 'danger') : ''}
+    ${sh && !c.canDownload ? '<p class="note">View only: the owner turned off downloading and sending.</p>' : ''}`,
+    async (a) => {
+      closeSheet();
+      try {
+        if (a === 'open') return openFile(f);
+        if (a === 'details') { if (!readProps(f).type) return readFlow(f); return $('.viewer') ? null : openFile(f); }
+        if (a === 'send') return sendFlow(f);
+        if (a === 'share') return shareSheet({ item: f });
+        if (a === 'offline') { toast('Saving…'); await download(f); toast('Saved on this phone'); return render(); }
+        if (a === 'rename') {
+          const n = await ask('Rename document', { value: f.name }); if (!n || n === f.name) return;
+          const u = await renameItem(f.id, n); replaceFile(f._sec, u); toast('Renamed'); return render();
+        }
+        if (a === 'move' || a === 'copy') {
+          const to = await pickSection(a === 'move' ? 'Move to…' : 'Copy to…', f._sec); if (!to) return;
+          toast(a === 'move' ? 'Moving…' : 'Copying…');
+          const u = a === 'move' ? await moveItem(f, to) : await copyItem(f, to);
+          if (a === 'move') removeFile(f._sec, f.id);
+          (S.files[to] = S.files[to] || []).push(u); sortFiles(to); await saveListing();
+          toast(a === 'move' ? `Moved to ${sectionName(to)}` : `Copied to ${sectionName(to)}`); closeViewer(); return render();
+        }
+        if (a === 'delete') {
+          if (!await confirmBox('Delete this document?', `“${f.name}” will go to your Google Drive Bin. You can restore it from there for 30 days.`)) return;
+          await trashItem(f.id); removeFile(f._sec, f.id); await idbDel('files', f.id); S.offlineIds.delete(f.id);
+          await saveListing(); closeViewer(); toast('Moved to Drive Bin'); return render();
+        }
+      } catch (e) { handleErr(e); }
+    });
+}
+async function sendFlow(f) {
+  const bd = sheet(`<h3>Send “${esc(f.name)}”</h3><p class="note">Sends a copy of the file. Your Google Drive stays private.</p><div id="sendbox"><div class="spinner"></div></div>`);
+  try {
+    const blob = await download(f);
+    const box = $('#sendbox', bd); if (!box) return;
+    box.innerHTML = `<div class="row"><button data-a="close">Cancel</button><button class="primary" id="sendnow">Send now</button></div>`;
+    $('#sendnow').onclick = () => { closeSheet(); shareBlob(blob, f.name); };
+    render();
+  } catch (e) { closeSheet(); handleErr(e); }
+}
+function replaceFile(sec, u) { const l = S.files[sec] || []; const i = l.findIndex(x => x.id === u.id); if (i >= 0) l[i] = u; sortFiles(sec); saveListing(); }
+function removeFile(sec, id) { S.files[sec] = (S.files[sec] || []).filter(x => x.id !== id); }
+function sortFiles(sec) { (S.files[sec] || []).sort((a, b) => a.name.localeCompare(b.name)); }
+function reconnectSheet() {
+  if (!navigator.onLine) return toast('You are offline. Connect to the internet and try again.', 3500);
+  sheet(`<h3>Reconnect to Google Drive</h3><p class="note">Google asks SENTRA to sign in again from time to time. You will come straight back here afterwards.</p>
+    <div class="row"><button data-a="close">Not now</button><button class="primary" data-a="go">Reconnect</button></div>`, (a) => { if (a === 'go') signIn(); });
+}
+function handleErr(e) {
+  if (e instanceof AuthError) { S.needSignIn = true; render(); reconnectSheet(); }
+  else toast(e.message || String(e), 3500);
+}
+
+function sectionMenu(id) {
+  const name = sectionName(id);
+  sheet(`<h3>${esc(name)}</h3>
+    <button class="opt" data-a="share"><span class="oi">${ico('users')}</span>Share category…</button>
+    <button class="opt" data-a="rename"><span class="oi">${ico('edit')}</span>Rename category</button>
+    <button class="opt danger" data-a="delete"><span class="oi">${ico('trash')}</span>Delete category</button>`,
+    async (a) => {
+      closeSheet();
+      try {
+        if (a === 'share') { const sec = S.sections.find(x => x.id === id) || {}; return shareSheet({ item: { id, name, mimeType: FOLDER, properties: sec.viewOnly ? { sentraViewOnly: '1' } : {} } }); }
+        if (a === 'rename') {
+          const n = await ask('Rename category', { value: name }); if (!n || n === name) return;
+          await renameItem(id, n); S.sections.find(s => s.id === id).name = n; S.sections.sort((x, y) => x.name.localeCompare(y.name)); await saveListing(); toast('Renamed'); render();
+        }
+        if (a === 'delete') {
+          const count = (S.files[id] || []).length;
+          if (!await confirmBox(`Delete “${name}”?`, count ? `This section has ${count} documents. The section and its documents will go to your Google Drive Bin (restorable for 30 days).` : 'The empty section will go to your Google Drive Bin.')) return;
+          await trashItem(id); S.sections = S.sections.filter(s => s.id !== id); delete S.files[id]; await saveListing();
+          S.route = { name: 'home' }; toast('Category deleted'); render();
+        }
+      } catch (e) { handleErr(e); }
+    });
+}
+
+function addFlow(sectionId) {
+  sheet(`<h3>Add to ${esc(sectionName(sectionId) || 'SENTRA')}</h3><p class="sub">It will be saved in your Google Drive.</p>
+    <button class="opt" data-a="cam"><span class="oi">${ico('camera')}</span>Take a photo</button>
+    <button class="opt" data-a="gal"><span class="oi">${ico('image')}</span>Choose from photos</button>
+    <button class="opt" data-a="file"><span class="oi">${ico('pdf')}</span>Choose a PDF or file</button>`,
+    (a) => {
+      const inp = document.createElement('input'); inp.type = 'file';
+      if (a === 'cam') { inp.accept = 'image/*'; inp.capture = 'environment'; }
+      if (a === 'gal') { inp.accept = 'image/*'; inp.multiple = true; }
+      if (a === 'file') { inp.accept = 'application/pdf,image/*,.doc,.docx,.xls,.xlsx,.txt'; inp.multiple = true; }
+      inp.onchange = () => { closeSheet(); if (inp.files.length) uploadFlow([...inp.files], sectionId); };
+      inp.click();
+    });
+}
+async function uploadFlow(files, sectionId) {
+  const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+  for (const [i, file] of files.entries()) {
+    const ext = (file.name.match(/\.[a-z0-9]+$/i) || [''])[0] || (file.type === 'application/pdf' ? '.pdf' : file.type.startsWith('image/') ? '.jpg' : '');
+    const generic = /^(image|IMG_|photo|\d)/i.test(file.name);
+    const suggested = generic ? `Document ${today}${files.length > 1 ? ' (' + (i + 1) + ')' : ''}` : file.name.replace(/\.[^.]+$/, '');
+    const name = await ask(files.length > 1 ? `Name for file ${i + 1} of ${files.length}` : 'Name this document', { value: suggested, ok: 'Upload', sub: 'Example: Emirates ID (front)' });
+    if (!name) continue;
+    const full = name + (name.toLowerCase().endsWith(ext.toLowerCase()) ? '' : ext);
+    const blob = file.type ? file : new Blob([file], { type: 'application/octet-stream' });
+    if (!navigator.onLine || !token()) {
+      await queueUpload(blob, full, sectionId); toast('Saved on this phone — will upload to Drive when you are online'); continue;
+    }
+    const bd = sheet(`<h3>Uploading…</h3><p class="sub">${esc(full)}</p><div class="progress"><i id="pg"></i></div>`);
+    try {
+      const f = await uploadBlob(blob, full, sectionId, p => { const g = $('#pg', bd); if (g) g.style.width = (p * 100) + '%'; });
+      await cachePut(f, blob).catch(() => {}); S.offlineIds.add(f.id);
+      const store = S.route.shared ? S.sfiles : S.files;
+      (store[sectionId] = store[sectionId] || []).push(f); sortFiles(sectionId); await saveListing();
+      const secObj = S.sections.find(x => x.id === sectionId);
+      if ((secObj && secObj.viewOnly) || S.rootViewOnly) driveJSON(`${API}/files/${f.id}?fields=id`, 'PATCH', { copyRequiresWriterPermission: true }).catch(() => {});
+      closeSheet(); toast('Uploaded to Google Drive ✓');
+      if (files.length === 1) setTimeout(() => offerRead({ ...f, _sec: sectionId }), 500);
+    } catch (e) {
+      closeSheet();
+      if (e instanceof AuthError || !navigator.onLine) { await queueUpload(blob, full, sectionId); toast('Saved on this phone — will upload after you reconnect'); }
+      else toast('Upload failed: ' + e.message, 4000);
+    }
+    render();
+  }
+}
+
+/* ------------------------------------------------------------------ global click handling */
+document.addEventListener('click', async (e) => {
+  if (!AES || e.target.closest('#sheet-root') || e.target.closest('.viewer')) return;
+  const more = e.target.closest('[data-more]');
+  if (more) { const f = findFile(more.dataset.more); if (f) fileMenu(f); return; }
+  const op = e.target.closest('[data-open]');
+  if (op && S.sel) { const id = op.dataset.open; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); return render(); }
+  if (op) { const f = findFile(op.dataset.open); if (f) openFile(f); return; }
+  const bk = e.target.closest('[data-bulk]');
+  if (bk && !bk.disabled) return bulkAction(bk.dataset.bulk);
+  const sso = e.target.closest('[data-shared-open]');
+  if (sso) return openSharedFolder(sso.dataset.sharedOpen);
+  const stb = e.target.closest('[data-stab]');
+  if (stb) { S.route = { name: 'shared', tab: stb.dataset.stab }; if (stb.dataset.stab === 'people' && !S._peopleChecked && token()) { S._peopleChecked = true; discoverPeople().then(render).catch(() => {}); } return render(); }
+  const pr = e.target.closest('[data-person]');
+  if (pr) return personSheet(pr.dataset.person);
+  const so = e.target.closest('[data-sec-open]');
+  if (so) { history.pushState({ r: 1 }, ''); return go({ name: 'section', id: so.dataset.secOpen }); }
+  const fc = e.target.closest('[data-filter]');
+  if (fc) { S.filter = fc.dataset.filter; return render(); }
+  const th = e.target.closest('[data-settheme]');
+  if (th) { localStorage.setItem(LS.theme, th.dataset.settheme); applyTheme(); return render(); }
+  const vt = e.target.closest('[data-view]');
+  if (vt) { const [k, v] = vt.dataset.view.split(':'); localStorage.setItem(LS[k], v); return render(); }
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act;
+  try {
+    if (act === 'back') { history.back(); return; }
+    if (act === 'signin') return signIn();
+    if (act === 'refresh') return refreshAll();
+    if (act === 'flush') { toast('Uploading…'); return flushQueue(); }
+    if (act === 'settings') { if (S.route.name !== 'settings') history.pushState({ r: 1 }, ''); return go({ name: 'settings' }); }
+    if (act === 'nav-shared') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: (S.route.name === 'shared' && S.route.tab) || 'withme' }); if (token()) loadShared().catch(() => {}); return; }
+    if (act === 'sharenew') return shareSheet();
+    if (act === 'invite') return inviteSheet();
+    if (act === 'sharedrefresh') { toast('Refreshing…'); S.sfiles = {}; await loadShared().catch(handleErr); if (S.route.tab === 'people') await discoverPeople().catch(() => {}); return render(); }
+    if (act === 'nav-home') { if (S.route.name !== 'home') { if (history.state && history.state.r) history.back(); else go({ name: 'home' }); } else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (act === 'focussearch') { const qi = $('#q'); if (qi) { qi.focus(); qi.scrollIntoView({ block: 'center', behavior: 'smooth' }); } return; }
+    if (act === 'clearsearch') { S.query = ''; return render(); }
+    if (act === 'sort') return sortMenu();
+    if (act === 'selstart') { S.sel = new Set(); return render(); }
+    if (act === 'selcancel') { S.sel = null; return render(); }
+    if (act === 'selall') { const ids = (b.dataset.ids || '').split(',').filter(Boolean); S.sel = ids.every(i => S.sel.has(i)) ? new Set() : new Set(ids); return render(); }
+    if (act === 'add') return addFlow(S.route.id);
+    if (act === 'secmenu') return sectionMenu(S.route.id);
+    if (act === 'newsec') {
+      const n = await ask('New category', { placeholder: 'e.g. Car Documents', ok: 'Create' }); if (!n) return;
+      const f = await createFolder(n); S.sections.push({ id: f.id, name: f.name }); S.sections.sort((x, y) => x.name.localeCompare(y.name));
+      S.files[f.id] = []; await saveListing(); toast('Category created'); return render();
+    }
+    if (act === 'locknow') return lockNow();
+    if (act === 'changepin') return changePin();
+    if (act === 'faceid') {
+      if (!faceState()) return enableFaceId();
+      if (await confirmBox('Turn off Face ID?', 'You will unlock SENTRA with your PIN only.', 'Turn off')) disableFaceId();
+      return;
+    }
+    if (act === 'lockafter') return lockAfterMenu();
+    if (act === 'alloffline') return saveAllOffline();
+    if (act === 'clearoffline') {
+      if (!await confirmBox('Remove offline copies?', 'Documents stay in Google Drive. They will download again when you open them.', 'Remove')) return;
+      await idbClear('files'); S.offlineIds.clear(); toast('Offline copies removed'); return render();
+    }
+    if (act === 'signout') {
+      if (!await confirmBox('Disconnect Google?', 'SENTRA will stop syncing until you connect again. Documents saved on this phone stay available.', 'Disconnect')) return;
+      signOutGoogle(); toast('Disconnected'); return render();
+    }
+    if (act === 'update') return updateApp();
+  } catch (err) { handleErr(err); }
+});
+window.addEventListener('popstate', () => {
+  if ($('.viewer')) { closeViewer(); return; }
+  if (S.sel) { S.sel = null; }
+  if (S.route.name === 'section' && S.route.shared) return go({ name: 'shared', tab: 'withme' });
+  if (S.route.name !== 'home') go({ name: 'home' });
+});
+window.addEventListener('scroll', () => { const t = $('.topbar'); t && t.classList.toggle('scrolled', window.scrollY > 4); }, { passive: true });
+window.addEventListener('online', () => { render(); flushQueue(); refreshAll(true); });
+window.addEventListener('offline', () => render());
+
+async function changePin() {
+  const cur = await ask('Current PIN', { placeholder: '6 digits' }); if (!cur) return;
+  const p = pinState(); const bits = await deriveBits(cur, p.salt);
+  if (b64(bits.slice(0, 32)) !== p.check) return toast('Wrong PIN');
+  const n1 = await ask('New 6-digit PIN'); if (!n1) return;
+  if (!/^\d{6}$/.test(n1)) return toast('PIN must be exactly 6 digits');
+  const n2 = await ask('Type the new PIN again'); if (n1 !== n2) return toast('PINs did not match');
+  // Offline copies are locked with the old PIN: clear them and re-save the listing with the new key.
+  if (S.pending && !await confirmBox('Documents waiting to upload', `${S.pending} document(s) have not reached Drive yet. Changing the PIN now would remove them from this phone. Upload them first if you can.`, 'Change anyway')) return;
+  await idbClear('files'); await idbClear('queue').catch(() => {}); await idbClear('meta').catch(() => {}); S.offlineIds.clear(); THUMBS.clear(); S.pending = 0;
+  const hadFace = !!faceState(); disableFaceId(true);
+  await createPin(n1); await saveListing(); toast(hadFace ? 'PIN changed. Turn Face ID on again in Settings.' : 'PIN changed', 3500);
+  render();
+}
+/* ------------------------------------------------------------------ document types & details read from scans
+ * Reading: Google Drive's own text recognition (a temporary Google Doc copy is made, its text read, then it is deleted).
+ * Saving: the chosen details are stored with the file in Drive as hidden "app properties", so they come back on a new phone.
+ * The full text that was read is kept only on this phone, encrypted, for "All text" and searching.
+ */
+const DOC_TYPES = {
+  emirates_id: { label: 'Emirates ID', fields: [['name', 'Name'], ['idno', 'ID number'], ['nat', 'Nationality'], ['dob', 'Date of birth'], ['sex', 'Sex'], ['issue', 'Issue date'], ['expiry', 'Expiry date'], ['cardno', 'Card number'], ['job', 'Occupation'], ['employer', 'Employer']] },
+  cnic: { label: 'CNIC (Pakistan ID card)', fields: [['name', 'Name'], ['father', 'Father / Husband name'], ['idno', 'Identity number'], ['sex', 'Gender'], ['country', 'Country of stay'], ['dob', 'Date of birth'], ['issue', 'Date of issue'], ['expiry', 'Date of expiry']] },
+  passport: { label: 'Passport', fields: [['surname', 'Surname'], ['given', 'Given names'], ['passno', 'Passport number'], ['nat', 'Nationality'], ['dob', 'Date of birth'], ['sex', 'Sex'], ['pob', 'Place of birth'], ['issue', 'Date of issue'], ['expiry', 'Date of expiry'], ['citizen', 'Citizenship / ID number'], ['authority', 'Issuing authority']] },
+  visa: { label: 'Residence visa / permit', fields: [['name', 'Name'], ['fileno', 'File / UID number'], ['idno', 'ID number'], ['passno', 'Passport number'], ['job', 'Profession'], ['sponsor', 'Sponsor / Employer'], ['issue', 'Issue date'], ['expiry', 'Expiry date']] },
+  licence: { label: 'Driving licence', fields: [['name', 'Name'], ['licno', 'Licence number'], ['nat', 'Nationality'], ['dob', 'Date of birth'], ['issue', 'Issue date'], ['expiry', 'Expiry date'], ['tc', 'Traffic code number'], ['place', 'Place of issue']] },
+  dmc: { label: 'DMC / Marks sheet', fields: [['name', 'Name'], ['father', 'Father name'], ['roll', 'Roll number'], ['reg', 'Registration number'], ['board', 'Board'], ['exam', 'Examination'], ['year', 'Year / Session'], ['total', 'Total marks'], ['obtained', 'Marks obtained'], ['grade', 'Grade']] },
+  degree: { label: 'Degree / Transcript', fields: [['name', 'Name'], ['studentid', 'Student / Registration number'], ['program', 'Programme'], ['uni', 'University'], ['cgpa', 'CGPA / Grade'], ['year', 'Year completed']] },
+  certificate: { label: 'Certificate', fields: [['name', 'Name'], ['title', 'Certificate'], ['issuer', 'Issued by'], ['certno', 'Certificate number'], ['date', 'Date']] },
+  birth: { label: 'Birth certificate / B-Form / FRC', fields: [['name', 'Name'], ['father', 'Father name'], ['mother', 'Mother name'], ['dob', 'Date of birth'], ['pob', 'Place of birth'], ['regno', 'Registration / ID number'], ['issue', 'Issue date']] },
+  bank: { label: 'Bank document', fields: [['accname', 'Account name'], ['accno', 'Account number'], ['iban', 'IBAN'], ['bank', 'Bank'], ['branch', 'Branch'], ['swift', 'SWIFT / BIC'], ['date', 'Date']] },
+  medical: { label: 'Medical report', fields: [['patient', 'Patient name'], ['mrn', 'Patient / MRN number'], ['hospital', 'Hospital / Lab'], ['doctor', 'Doctor'], ['date', 'Date'], ['test', 'Test / Diagnosis']] },
+  ticket: { label: 'Ticket / Booking', fields: [['passenger', 'Passenger'], ['pnr', 'Booking reference / PNR'], ['flight', 'Flight'], ['from', 'From'], ['to', 'To'], ['date', 'Date'], ['ticketno', 'Ticket number']] },
+  test: { label: 'Test score (PTE, IELTS…)', fields: [['name', 'Name'], ['testid', 'Test taker ID'], ['overall', 'Overall score'], ['date', 'Test date'], ['valid', 'Valid until']] },
+  other: { label: 'Other document', fields: [] },
+};
+const LABELS = {
+  name: ['full name', 'name of holder', 'holder name', 'student name', 'candidate name', 'name'],
+  father: ["father's name", 'father name', 'father / husband name', 'father/husband name', 'father/husband', 'father'],
+  mother: ["mother's name", 'mother name', 'mother'],
+  surname: ['surname'], given: ['given names', 'given name'],
+  idno: ['identity number', 'id number', 'identity no', 'id no', 'id card number', 'cnic no', 'cnic'],
+  nat: ['nationality'], dob: ['date of birth', 'birth date', 'd.o.b', 'dob'], sex: ['sex', 'gender'],
+  issue: ['date of issue', 'issue date', 'issuing date', 'issued on', 'date issued'],
+  expiry: ['date of expiry', 'expiry date', 'date of expiration', 'expiration date', 'expires on', 'expiry', 'valid until', 'valid till'],
+  cardno: ['card number', 'card no'], job: ['occupation', 'profession'], employer: ['employer'], sponsor: ['sponsor', 'employer'],
+  country: ['country of stay'], passno: ['passport number', 'passport no'], pob: ['place of birth'],
+  citizen: ['citizenship number', 'citizenship no'], authority: ['issuing authority', 'authority'],
+  fileno: ['file number', 'file no', 'u.i.d no', 'uid no', 'uid'], licno: ['licence number', 'license number', 'licence no', 'license no'],
+  tc: ['t.c. no', 'tc no', 'traffic code'], place: ['place of issue'],
+  roll: ['roll number', 'roll no'], reg: ['registration number', 'registration no', 'reg. no', 'reg no'],
+  regno: ['registration number', 'registration no', 'certificate no', 'form no'], board: ['board'], exam: ['examination'],
+  year: ['session', 'year'], total: ['total marks', 'maximum marks'], obtained: ['marks obtained', 'obtained marks', 'grand total', 'obtained'],
+  grade: ['grade', 'division'], studentid: ['student id', 'enrollment no', 'registration no', 'reg no', 'roll no'],
+  program: ['programme', 'program', 'degree'], uni: ['university'], cgpa: ['cgpa', 'gpa'],
+  title: ['certificate of'], issuer: ['issued by'], certno: ['certificate number', 'certificate no', 'serial no'], date: ['date'],
+  accname: ['account title', 'account name', 'customer name', 'account holder'], accno: ['account number', 'account no', 'a/c no', 'acc no', 'account #'],
+  iban: ['iban'], bank: ['bank name'], branch: ['branch'], swift: ['swift code', 'swift', 'bic'],
+  patient: ['patient name', 'patient'], mrn: ['mrn', 'patient id', 'mr no'], hospital: ['hospital', 'laboratory', 'clinic'],
+  doctor: ['referred by', 'consultant', 'physician', 'doctor'], test: ['diagnosis', 'investigation', 'test name'],
+  passenger: ['passenger name', 'name of passenger', 'passenger'], pnr: ['booking reference', 'booking ref', 'reservation code', 'pnr'],
+  flight: ['flight'], from: ['departure', 'from'], to: ['arrival', 'destination', 'to'], ticketno: ['ticket number', 'ticket no', 'e-ticket'],
+  testid: ['test taker id', 'candidate id', 'candidate number'], overall: ['overall score', 'overall band', 'overall'], valid: ['valid until', 'valid till'],
+};
+const titleCase = (s) => s.toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase());
+const utf8len = (s) => new TextEncoder().encode(s).length;
+
+// --- MRZ (machine-readable lines on passports and ID cards) -------------------------------
+function mrzDate(yymmdd, future) {
+  if (!/^\d{6}$/.test(yymmdd)) return '';
+  const yy = +yymmdd.slice(0, 2), now = new Date().getFullYear() % 100;
+  const year = future ? 2000 + yy : (yy > now ? 1900 + yy : 2000 + yy);
+  return `${yymmdd.slice(4, 6)}/${yymmdd.slice(2, 4)}/${year}`;
+}
+const mrzName = (s) => s.split('<').filter(Boolean).map(titleCase).join(' ');
+function parseMRZ(text) {
+  const lines = text.split(/\n/).map(l => l.replace(/\s/g, '').replace(/[«‹]/g, '<').toUpperCase()).filter(l => /^[A-Z0-9<]{28,46}$/.test(l) && l.includes('<'));
+  const out = {};
+  // passport: two lines of 44
+  for (let i = 0; i < lines.length - 1; i++) {
+    const a = lines[i], b = lines[i + 1];
+    if (a.startsWith('P') && a.length >= 40 && b.length >= 40) {
+      const nm = a.slice(5).split('<<');
+      out.surname = mrzName(nm[0] || ''); out.given = mrzName((nm.slice(1).join('<<')) || '');
+      out.passno = b.slice(0, 9).replace(/</g, ''); out.nat = b.slice(10, 13).replace(/</g, '');
+      out.dob = mrzDate(b.slice(13, 19), false); out.sex = { M: 'Male', F: 'Female' }[b[20]] || '';
+      out.expiry = mrzDate(b.slice(21, 27), true);
+      const pn = b.slice(28, 42).replace(/</g, ''); if (pn.length >= 6) out.citizen = pn;
+      return out;
+    }
+  }
+  // ID card: three lines of 30
+  for (let i = 0; i < lines.length - 2; i++) {
+    const a = lines[i], b = lines[i + 1], c = lines[i + 2];
+    if (/^[IAC][A-Z<]/.test(a) && a.length >= 28 && /^\d{6}/.test(b)) {
+      out.cardno = a.slice(5, 14).replace(/</g, '');
+      const opt = a.slice(15).replace(/</g, ''); const m = opt.match(/784\d{12}/); if (m) out.idno = m[0];
+      out.dob = mrzDate(b.slice(0, 6), false); out.sex = { M: 'Male', F: 'Female' }[b[7]] || ''; out.expiry = mrzDate(b.slice(8, 14), true);
+      out.nat = b.slice(15, 18).replace(/</g, '');
+      const nm = c.split('<<'); out.name = [mrzName(nm.slice(1).join('<<')), mrzName(nm[0])].filter(Boolean).join(' ');
+      return out;
+    }
+  }
+  return out;
+}
+function ibanOk(s) {
+  const x = s.replace(/\s/g, '').toUpperCase(); if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(x)) return false;
+  const r = (x.slice(4) + x.slice(0, 4)).replace(/[A-Z]/g, c => c.charCodeAt(0) - 55);
+  let m = 0; for (const d of r) m = (m * 10 + +d) % 97; return m === 1;
+}
+const fmtEid = (s) => { const d = s.replace(/\D/g, ''); return d.length === 15 ? `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7, 14)}-${d[14]}` : s; };
+const DATE_RE = /\b(\d{1,2}[\/\-. ](?:\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\/\-. ]\d{2,4}|\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2})\b/ig;
+
+const ALL_SYNS = [...new Set(Object.values(LABELS).flat())].filter(x => x.length > 2).sort((a, b) => b.length - a.length);
+function cutAtLabel(rest) {
+  const low = rest.toLowerCase(); let cut = rest.length;
+  for (const syn of ALL_SYNS) {
+    let i = low.indexOf(syn);
+    while (i > 0) { if (/\s/.test(low[i - 1]) && !/[a-z]/.test(low[i + syn.length] || ' ')) { cut = Math.min(cut, i); break; } i = low.indexOf(syn, i + 1); }
+  }
+  return rest.slice(0, cut);
+}
+const DATE_KEYS = new Set(['dob', 'issue', 'expiry', 'date', 'valid']);
+function labelValue(lines, syns) {
+  for (let i = 0; i < lines.length; i++) {
+    const L = lines[i], low = L.toLowerCase();
+    for (const syn of syns) {
+      let idx = low.indexOf(syn);
+      while (idx !== -1) {
+        const before = idx ? low[idx - 1] : ' ', after = low[idx + syn.length] || ' ';
+        if (!/[a-z0-9]/.test(before) && !/[a-z]/.test(after)) break;
+        idx = low.indexOf(syn, idx + 1);
+      }
+      if (idx === -1) continue;
+      let rest = L.slice(idx + syn.length).replace(/^[\s:.\-–#\/|]+/, '');
+      rest = rest.split(/[؀-ۿ]/)[0].trim();
+      if (rest.length < 2 && lines[i + 1]) {
+        const nx = lines[i + 1].split(/[؀-ۿ]/)[0].trim();
+        if (nx && !/:\s*$/.test(nx)) rest = nx;
+      }
+      rest = cutAtLabel(rest).replace(/\s{2,}.*/, '').replace(/[,;:]+$/, '').trim();
+      if (rest && rest.length <= 70) return rest;
+    }
+  }
+  return '';
+}
+function guessType(text, f) {
+  const t = text.toUpperCase(), n = ((f.name || '') + ' ' + sectionName(f._sec || '')).toLowerCase();
+  const T = (re) => re.test(t);
+  if (T(/BIRTH CERTIFICATE|FAMILY REGISTRATION|B-FORM|CHILD REGISTRATION|\bCRC\b/)) return 'birth';
+  if (T(/\bP<[A-Z]{3}/) || T(/\bPASSPORT\b/) && !T(/RESIDEN|ENTRY PERMIT/)) return 'passport';
+  if (T(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/) && T(/IDENTITY|RESIDENT|ID CARD|EMIRATES/)) return 'emirates_id';
+  if (T(/\d{5}-\d{7}-\d/) && T(/NATIONAL IDENTITY|IDENTITY CARD|PAKISTAN/)) return 'cnic';
+  if (T(/DRIVING LICEN|DRIVER.?S LICEN/)) return 'licence';
+  if (T(/RESIDENCE|ENTRY PERMIT|VISA/)) return 'visa';
+  if (T(/MARKS|SECONDARY SCHOOL CERTIFICATE|INTERMEDIATE|MATRIC|\bSSC\b|\bHSSC\b|BOARD OF/)) return 'dmc';
+  if (T(/TRANSCRIPT|BACHELOR|MASTER OF|CGPA|DEGREE/)) return 'degree';
+  if (T(/\bPTE\b|IELTS|TOEFL|PEARSON/)) return 'test';
+  if (T(/E-TICKET|BOARDING|ITINERARY|BOOKING REF|\bPNR\b|FLIGHT/)) return 'ticket';
+  if (T(/\bIBAN\b|ACCOUNT STATEMENT|BANK|CHEQUE|ACCOUNT NO/)) return 'bank';
+  if (T(/PATIENT|LABORATORY|HOSPITAL|CLINIC|MEDICAL/)) return 'medical';
+  if (T(/CERTIFICATE/)) return 'certificate';
+  if (/bank/.test(n)) return 'bank'; if (/health|medical/.test(n)) return 'medical';
+  if (/school|college/.test(n)) return 'dmc'; if (/universit/.test(n)) return 'degree';
+  if (/travel/.test(n)) return 'ticket'; if (/uae|emirates/.test(n)) return 'emirates_id';
+  return 'other';
+}
+function extractDetails(text, type) {
+  const lines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const flat = lines.join('\n');
+  const mrz = parseMRZ(text);
+  const fields = {};
+  for (const [k] of DOC_TYPES[type].fields) {
+    let v = '';
+    if (k === 'idno' && type === 'emirates_id') { const m = flat.match(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/); if (m) v = fmtEid(m[0]); }
+    if (k === 'idno' && type !== 'emirates_id') { const m = flat.match(/\b\d{5}-\d{7}-\d\b/); if (m) v = m[0]; }
+    if (k === 'regno' && !v) { const m = flat.match(/\b\d{5}-\d{7}-\d\b/); if (m) v = m[0]; }
+    if (k === 'iban') { const m = flat.toUpperCase().match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){10,30}\b/g) || []; v = m.find(ibanOk) || ''; if (v) v = v.replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim(); }
+    if (k === 'passno' && !v) { const m = flat.match(/\b[A-Z]{1,2}\d{6,8}\b/); if (m && type === 'passport') v = m[0]; }
+    const labelFirst = k === 'nat' || k === 'name';
+    if (!v && labelFirst && LABELS[k]) v = labelValue(lines, LABELS[k]);
+    if (!v && mrz[k]) v = mrz[k];
+    if (!v && LABELS[k]) v = labelValue(lines, LABELS[k]);
+    if (v && DATE_KEYS.has(k)) { const dm = v.match(DATE_RE); if (dm) v = dm[0]; }
+    if (k === 'sex' && v) { const sx = v.trim()[0].toUpperCase(); v = sx === 'M' ? 'Male' : sx === 'F' ? 'Female' : v; }
+    if (k === 'idno' && type === 'emirates_id' && v) v = fmtEid(v);
+    if (/^(name|surname|given|father|mother|patient|passenger|accname)$/.test(k) && v && v === v.toUpperCase()) v = titleCase(v);
+    if (v) fields[k] = v.slice(0, 80);
+  }
+  if (mrz.idno && type === 'emirates_id' && !fields.idno) fields.idno = fmtEid(mrz.idno);
+  // anything else useful
+  const used = new Set(Object.values(fields).map(v => v.replace(/\W/g, '').toLowerCase()));
+  const extras = []; const add = (label, value) => { const key = value.replace(/\W/g, '').toLowerCase(); if (key.length < 4 || [...used].some(u => u.includes(key))) return; used.add(key); extras.push([label, value]); };
+  (flat.toUpperCase().match(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){10,30}\b/g) || []).filter(ibanOk).forEach(v => add('IBAN', v.replace(/\s/g, '')));
+  (flat.match(/784[-\s]?\d{4}[-\s]?\d{7}[-\s]?\d/g) || []).forEach(v => add('Emirates ID number', fmtEid(v)));
+  (flat.match(/\b\d{5}-\d{7}-\d\b/g) || []).forEach(v => add('CNIC number', v));
+  (flat.match(DATE_RE) || []).forEach(v => add('Date', v));
+  (flat.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) || []).forEach(v => add('Email', v));
+  (flat.match(/(?:\+|00)\d[\d\s-]{8,15}\d/g) || []).forEach(v => add('Phone', v.trim()));
+  (flat.match(/\b\d[\d-]{5,}\d\b/g) || []).forEach(v => add('Number', v));
+  return { fields, extras: extras.slice(0, 14) };
+}
+
+// --- reading text with Google Drive -------------------------------------------------------
+async function deleteTemp(id) { try { await gfetch(`${API}/files/${id}`, { method: 'DELETE' }); } catch {} }
+async function exportText(id) { return (await gfetch(`${API}/files/${id}/export?mimeType=text/plain`)).text(); }
+async function ocrViaUpload(blob) {
+  const meta = { name: 'SENTRA reading (temporary)', mimeType: 'application/vnd.google-apps.document', parents: ['root'] };
+  const boundary = 'sentra' + Math.random().toString(16).slice(2);
+  const body = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`,
+    `--${boundary}\r\nContent-Type: ${blob.type || 'image/jpeg'}\r\n\r\n`, blob, `\r\n--${boundary}--`]);
+  const r = await gfetch(`${UPLOAD}/files?uploadType=multipart&ocrLanguage=en&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+  return (await r.json()).id;
+}
+async function ocrFile(f) {
+  const m = f.mimeType || '';
+  if (m === 'application/vnd.google-apps.document') return exportText(f.id);
+  const k = kindOf(f);
+  if (k !== 'img' && k !== 'pdf') throw new Error('SENTRA can read details from photos and PDFs.');
+  if (!navigator.onLine) throw new Error('Reading needs internet. Connect and try again.');
+  if (!token()) throw new AuthError('signin');
+  let tmp = null;
+  try {
+    try { tmp = (await driveJSON(`${API}/files/${f.id}/copy?ocrLanguage=en&fields=id`, 'POST', { name: 'SENTRA reading (temporary)', mimeType: 'application/vnd.google-apps.document', parents: ['root'] })).id; }
+    catch (e) {
+      if (e instanceof AuthError || k !== 'img') throw e;
+      // e.g. HEIC photos: turn into a JPEG on the phone, then let Google read that
+      const small = await makeSmall(await download(f), 2200);
+      tmp = await ocrViaUpload(small);
+    }
+    return await exportText(tmp);
+  } finally { if (tmp) deleteTemp(tmp); }
+}
+async function saveText(id, text) { const { iv, ct } = await seal(enc.encode(text)); await idbPut('meta', 'ocr:' + id, { iv, ct }); S.ocr.set(id, text); }
+async function loadTexts() {
+  S.ocr = new Map();
+  const keys = (await idbKeys('meta').catch(() => [])).filter(k => String(k).startsWith('ocr:'));
+  for (const k of keys) { try { S.ocr.set(k.slice(4), dec.decode(await open(await idbGet('meta', k)))); } catch {} }
+}
+
+// --- saved details (Drive app properties) --------------------------------------------------
+function readProps(f) {
+  const p = f.appProperties || {};
+  const type = p.st && DOC_TYPES[p.st] ? p.st : null;
+  const fields = {}; const extras = [];
+  for (const [k, v] of Object.entries(p)) {
+    if (k.startsWith('sf.')) fields[k.slice(3)] = v;
+    else if (/^sx\d+$/.test(k)) { const i = v.indexOf('|'); extras.push([+k.slice(2), v.slice(0, i), v.slice(i + 1)]); }
+  }
+  extras.sort((a, b) => a[0] - b[0]);
+  return { type, fields, extras: extras.map(([, l, v]) => [l, v]) };
+}
+function fitProp(k, v) { v = String(v); while (v && utf8len(k) + utf8len(v) > 124) v = v.slice(0, -1); return v; }
+async function saveDetails(f, type, fields, extras) {
+  const props = {};
+  for (const k of Object.keys(f.appProperties || {})) if (k === 'st' || k.startsWith('sf.') || /^sx\d+$/.test(k)) props[k] = null;
+  props.st = type;
+  for (const [k, v] of Object.entries(fields)) if (v && v.trim()) props['sf.' + k] = fitProp('sf.' + k, v.trim());
+  extras.slice(0, 15).forEach(([l, v], i) => { props['sx' + i] = fitProp('sx' + i, `${l.replace(/\|/g, '/')}|${v}`); });
+  const u = await driveJSON(`${API}/files/${f.id}?fields=${FIELDS}`, 'PATCH', { appProperties: props });
+  replaceFile(f._sec, u); await saveListing();
+  const out = { ...u, _sec: f._sec };
+  if (VIEWER_HOOK && VIEWER_HOOK.id === f.id) VIEWER_HOOK.saved(out);
+  return out;
+}
+const typeLabel = (f) => { const t = (f.appProperties || {}).st; return t && t !== 'other' && DOC_TYPES[t] ? DOC_TYPES[t].label.split(' (')[0].split(' / ')[0] : ''; };
+
+// --- details card (in the viewer) and sheets --------------------------------------------------
+function copyText(v) {
+  const done = () => toast('Copied ✓', 1400);
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, () => fallbackCopy(v, done));
+  else fallbackCopy(v, done);
+}
+function fallbackCopy(v, done) { const t = document.createElement('textarea'); t.value = v; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch {} t.remove(); }
+const drow = (label, value) => `<div class="drow"><div class="dv"><small>${esc(label)}</small><b>${esc(value)}</b></div><button class="dcopy" data-copy="${esc(value)}" aria-label="Copy ${esc(label)}">${ico('copy')}</button></div>`;
+function detailsCard(f) {
+  const d = readProps(f);
+  const canRead = ['img', 'pdf'].includes(kindOf(f)) || (f.mimeType || '') === 'application/vnd.google-apps.document';
+  if (!d.type) {
+    if (isShared(f) && !caps(f).canEdit) return '';
+    return canRead ? `<div class="dcard empty"><span class="dic">${ico('scan')}</span><div class="grow"><b>Read details from this document</b><small>Names, numbers and dates with copy buttons</small></div><button class="dbtn" data-v="read">Read</button></div>` : '';
+  }
+  const ro = isShared(f) && !caps(f).canEdit;
+  const rows = DOC_TYPES[d.type].fields.filter(([k]) => d.fields[k]).map(([k, l]) => drow(l, d.fields[k])).join('') + d.extras.map(([l, v]) => drow(l, v)).join('');
+  return `<div class="dcard"><div class="dhead"><span class="dic">${ico('scan')}</span><b>${esc(DOC_TYPES[d.type].label)}</b>${ro ? '' : '<button class="dlink" data-v="details">Edit</button>'}<button class="dlink" data-v="alltext">All text</button></div>
+    ${rows || '<p class="note" style="margin:6px 2px">No details saved yet. Tap Edit to add them.</p>'}</div>`;
+}
+async function readFlow(f, onSaved) {
+  const bd = sheet(`<h3>Reading “${esc(f.name)}”…</h3><p class="note">Google is reading the text in this document. This takes a few seconds.</p><div class="spinner"></div>`);
+  bd.dataset.busy = '1';
+  let text;
+  try { text = await ocrFile(f); }
+  catch (e) { closeSheet(); return handleErr(e); }
+  await saveText(f.id, text).catch(() => {});
+  const cur = readProps(f);
+  const type = cur.type || guessType(text, f);
+  const { fields, extras } = extractDetails(text, type);
+  closeSheet();
+  editDetails(f, type, { ...fields }, extras, onSaved, text, true);
+}
+function editDetails(f, type, values, found = [], onSaved, text = '', fresh = false) {
+  const draw = () => {
+    const t = DOC_TYPES[type];
+    const html = `<h3>${fresh ? 'Check the details' : 'Edit details'}</h3>
+      <p class="sub">${fresh ? 'Fix anything that was read wrongly. Only what you save is kept.' : esc(f.name)}</p>
+      <div class="field"><label>Type of document</label><select id="dtype">${Object.entries(DOC_TYPES).map(([k, v]) => `<option value="${k}" ${k === type ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></div>
+      ${t.fields.map(([k, l]) => `<div class="field"><label>${esc(l)}</label><input data-fk="${k}" value="${esc(values[k] || '')}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>`).join('')}
+      ${found.length ? `<div class="label" style="margin:16px 6px 8px">Also found — tick to keep</div>${found.map(([l, v], i) => `<label class="xrow"><input type="checkbox" data-xi="${i}" ${fresh ? '' : 'checked'}><span><small>${esc(l)}</small>${esc(v)}</span></label>`).join('')}` : ''}
+      <div class="row" style="margin-top:14px"><button data-a="close">Cancel</button><button class="primary" data-a="save">Save details</button></div>`;
+    const bd = sheet(html, async (a) => {
+      if (a !== 'save') return;
+      collect();
+      const keep = [...bd.querySelectorAll('[data-xi]')].filter(x => x.checked).map(x => found[+x.dataset.xi]);
+      const btn = bd.querySelector('[data-a=save]'); btn.disabled = true; btn.textContent = 'Saving…';
+      try { const u = await saveDetails(f, type, values, keep); closeSheet(); toast('Details saved ✓'); onSaved && onSaved(u); render(); }
+      catch (e) { btn.disabled = false; btn.textContent = 'Save details'; handleErr(e); }
+    });
+    const collect = () => bd.querySelectorAll('[data-fk]').forEach(i => { values[i.dataset.fk] = i.value; });
+    bd.querySelector('#dtype').addEventListener('change', (e) => {
+      collect(); type = e.target.value;
+      if (text) { const re = extractDetails(text, type).fields; for (const [k] of DOC_TYPES[type].fields) if (!values[k] && re[k]) values[k] = re[k]; }
+      draw();
+    });
+  };
+  draw();
+}
+function allTextSheet(f, onSaved) {
+  const text = S.ocr.get(f.id);
+  const lines = (text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const bd = sheet(`<h3>All text</h3><p class="sub">Tap any line to copy it.</p>
+    ${lines.length ? `<div class="tlines">${lines.map(l => `<button class="tline" data-copy="${esc(l)}">${esc(l)}</button>`).join('')}</div>`
+      : `<p class="note">The full text isn't saved on this phone yet.</p><div class="row"><button class="primary" data-a="read">Read the document</button></div>`}`,
+    (a) => { if (a === 'read') { closeSheet(); readFlow(f, onSaved); } });
+  bd.addEventListener('click', (e) => { const c = e.target.closest('[data-copy]'); if (c) copyText(c.dataset.copy); });
+}
+function offerRead(f) {
+  if (!['img', 'pdf'].includes(kindOf(f))) return;
+  sheet(`<h3>Read details from it?</h3><p class="note">SENTRA can pick out names, numbers and dates from “${esc(f.name)}” and give each one a copy button.</p>
+    <div class="row"><button data-a="close">Not now</button><button class="primary" data-a="read">Read details</button></div>`,
+    (a) => { if (a === 'read') { closeSheet(); readFlow(f); } });
+}
+// search inside saved details and read text
+function detailText(f) {
+  const d = f.appProperties || {};
+  return Object.entries(d).filter(([k]) => k.startsWith('sf.') || /^sx\d+$/.test(k)).map(([, v]) => v).join(' ') + ' ' + ((f.appProperties || {}).st ? (DOC_TYPES[(f.appProperties).st] || {}).label || '' : '');
+}
+let driveSearchTimer = 0;
+function driveSearch(q) {
+  clearTimeout(driveSearchTimer);
+  if (!q || q.length < 3 || !navigator.onLine || !token()) { S.remoteHits = null; return; }
+  driveSearchTimer = setTimeout(async () => {
+    try {
+      const qq = q.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const r = await gfetch(`${API}/files?q=${encodeURIComponent(`fullText contains '${qq}' and trashed = false`)}&fields=files(id)&pageSize=100`);
+      const ids = new Set(((await r.json()).files || []).map(x => x.id));
+      if (S.query.trim().toLowerCase() === q) { S.remoteHits = { q, ids }; if (S.route.name === 'home') { renderHome(); loadThumbs(); const n = $('#q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } } }
+    } catch {}
+  }, 600);
+}
+
+/* ------------------------------------------------------------------ sharing with people (Google Drive permissions)
+ * Levels: view = can look only (Drive blocks download/print/copy for viewers), download = can view and save, edit = can change.
+ * Everything shared through SENTRA is tagged with the public property sentraShare=1, so the other person's SENTRA can find it.
+ */
+const LEVELS = {
+  view: { label: 'View only', note: 'Can open and look. Download, send and print are blocked (screenshots can\'t be blocked).', role: 'reader', icon: 'eye' },
+  download: { label: 'View & download', note: 'Can open, save and send copies.', role: 'reader', icon: 'download' },
+  edit: { label: 'Can edit', note: 'Can also add, rename and delete. Deleted items go to your Drive Bin.', role: 'writer', icon: 'edit' },
+};
+const SHARED_FIELDS = FIELDS + ',owners(displayName,emailAddress),capabilities(canDownload,canEdit,canRename,canTrash,canAddChildren,canCopy)';
+const isOwnerOfApp = () => !!S.isOwner;
+async function checkOwner() {
+  const email = (me().email || '').toLowerCase(); if (!email) { S.isOwner = false; return; }
+  const d = await crypto.subtle.digest('SHA-256', enc.encode(email));
+  S.isOwner = [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, '0')).join('') === CFG.ownerHash;
+}
+const people = () => { try { return JSON.parse(localStorage.getItem(LS.people) || '[]'); } catch { return []; } };
+function rememberPerson(email) { const l = people(); if (!l.includes(email)) { l.push(email); localStorage.setItem(LS.people, JSON.stringify(l)); } }
+const allowedList = () => { try { return JSON.parse(localStorage.getItem(LS.allowed) || '[]'); } catch { return []; } };
+function markAllowed(email) { const l = allowedList(); if (!l.includes(email)) { l.push(email); localStorage.setItem(LS.allowed, JSON.stringify(l)); } }
+const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+const qEsc = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+async function filesInFolder(id) { return (S.files[id] || await listChildren(id)).filter(f => f.mimeType !== FOLDER); }
+async function setViewOnly(item, on) {
+  // Drive's "viewers can't download" switch works per file, so apply it to every file the share covers
+  const isFolder = item.mimeType === FOLDER;
+  const targets = [];
+  if (!isFolder) targets.push(item);
+  else if (item.id === ROOT_ID) { for (const s of S.sections) targets.push(...await filesInFolder(s.id)); targets.push(...(S.files[ROOT_ID] || [])); }
+  else targets.push(...await filesInFolder(item.id));
+  for (const f of targets) if (!!f.copyRequiresWriterPermission !== on) {
+    await driveJSON(`${API}/files/${f.id}?fields=id`, 'PATCH', { copyRequiresWriterPermission: on }).catch(() => {});
+    f.copyRequiresWriterPermission = on;
+  }
+  if (isFolder) await driveJSON(`${API}/files/${item.id}?fields=id`, 'PATCH', { properties: { sentraViewOnly: on ? '1' : null } }).catch(() => {});
+  if (isFolder && item.id === ROOT_ID) S.rootViewOnly = on;
+  const sec = S.sections.find(s => s.id === item.id); if (sec) sec.viewOnly = on;
+}
+async function shareItem(item, email, level, notify) {
+  const msg = `${me().name || 'Someone'} shared “${item.name}” with you in SENTRA. Open it here: ${CFG.appUrl}`;
+  const qs = `sendNotificationEmail=${notify ? 'true' : 'false'}${notify ? '&emailMessage=' + encodeURIComponent(msg) : ''}&fields=id`;
+  await driveJSON(`${API}/files/${item.id}/permissions?${qs}`, 'POST', { type: 'user', role: LEVELS[level].role, emailAddress: email });
+  await driveJSON(`${API}/files/${item.id}?fields=id`, 'PATCH', { properties: { sentraShare: '1' } });
+  if (level === 'view') await setViewOnly(item, true);
+  else if (level === 'download' && (item.copyRequiresWriterPermission || (item.properties || {}).sentraViewOnly === '1' || (item.id === ROOT_ID && S.rootViewOnly))) await setViewOnly(item, false);
+  rememberPerson(email);
+}
+async function stopSharing(item, email) {
+  const r = await gfetch(`${API}/files/${item.id}/permissions?fields=permissions(id,emailAddress,role)`);
+  const p = ((await r.json()).permissions || []).find(x => (x.emailAddress || '').toLowerCase() === email);
+  if (p) await gfetch(`${API}/files/${item.id}/permissions/${p.id}`, { method: 'DELETE' });
+}
+// what I have shared with one person: top-level items only (things inside a shared folder come with it)
+async function sharedWith(email) {
+  const get = async (rel) => {
+    const q = encodeURIComponent(`'me' in owners and '${qEsc(email)}' in ${rel} and trashed = false`);
+    return ((await (await gfetch(`${API}/files?q=${q}&fields=files(id,name,mimeType,parents,properties,copyRequiresWriterPermission)&pageSize=1000`)).json()).files) || [];
+  };
+  const [readers, writers] = await Promise.all([get('readers'), get('writers')]);
+  const all = new Map(); readers.forEach(f => all.set(f.id, { ...f, level: f.copyRequiresWriterPermission || (f.properties || {}).sentraViewOnly === '1' ? 'view' : 'download' }));
+  writers.forEach(f => all.set(f.id, { ...f, level: 'edit' }));
+  const ids = new Set(all.keys());
+  return [...all.values()].filter(f => !(f.parents || []).some(p => ids.has(p)));
+}
+// everyone I share with (from items tagged by SENTRA)
+async function discoverPeople() {
+  const q = encodeURIComponent(`'me' in owners and properties has { key='sentraShare' and value='1' } and trashed = false`);
+  const items = ((await (await gfetch(`${API}/files?q=${q}&fields=files(id)&pageSize=200`)).json()).files) || [];
+  const myEmail = (me().email || '').toLowerCase();
+  for (const it of items) {
+    try {
+      const ps = ((await (await gfetch(`${API}/files/${it.id}/permissions?fields=permissions(emailAddress,type)`)).json()).permissions) || [];
+      ps.filter(p => p.type === 'user' && p.emailAddress && p.emailAddress.toLowerCase() !== myEmail).forEach(p => rememberPerson(p.emailAddress.toLowerCase()));
+    } catch {}
+  }
+}
+
+/* --- Shared with me ------------------------------------------------------------------------- */
+async function loadShared() {
+  if (!token()) return;
+  const q = encodeURIComponent(`sharedWithMe = true and properties has { key='sentraShare' and value='1' } and trashed = false`);
+  const r = await gfetch(`${API}/files?q=${q}&fields=files(${SHARED_FIELDS})&pageSize=500&orderBy=folder,name`);
+  S.shared = ((await r.json()).files || []);
+  S.sharedNames = S.sharedNames || {};
+  S.shared.forEach(f => { if (f.mimeType === FOLDER) S.sharedNames[f.id] = f.name; });
+  if (S.route.name === 'shared' || S.route.name === 'home') render();
+}
+async function openSharedFolder(id) {
+  history.pushState({ r: 1 }, ''); go({ name: 'section', id, shared: true });
+  if (!S.sfiles[id] && navigator.onLine && token()) {
+    try {
+      const out = []; let page = '';
+      do {
+        const qq = encodeURIComponent(`'${id}' in parents and trashed = false`);
+        const j = await (await gfetch(`${API}/files?q=${qq}&fields=nextPageToken,files(${SHARED_FIELDS})&pageSize=1000&orderBy=folder,name${page ? '&pageToken=' + page : ''}`)).json();
+        out.push(...(j.files || [])); page = j.nextPageToken || '';
+      } while (page);
+      S.sfiles[id] = out.filter(f => f.mimeType !== FOLDER);
+    } catch (e) { S.sfiles[id] = []; handleErr(e); }
+    if (S.route.id === id) render();
+  }
+}
+const caps = (f) => f.capabilities || { canDownload: true, canEdit: true, canRename: true, canTrash: true, canAddChildren: true, canCopy: true };
+const isShared = (f) => !!(f.owners && f.owners.length && (f.owners[0].emailAddress || '').toLowerCase() !== (me().email || '').toLowerCase());
+const accessOf = (f) => { const c = caps(f); if (c.canEdit) return 'edit'; if (!c.canDownload || f.copyRequiresWriterPermission || (f.properties || {}).sentraViewOnly === '1') return 'view'; return 'download'; };
+async function viewOnlyPreview(f, body) {
+  // download is blocked for view-only items: show Google's large preview image instead
+  try {
+    if (!f.thumbnailLink) throw new Error('none');
+    const r = await fetch(f.thumbnailLink.replace(/=s\d+$/, '=s2000'), { headers: { Authorization: 'Bearer ' + token() } });
+    if (!r.ok) throw new Error('none');
+    viewerUrl = URL.createObjectURL(await r.blob());
+    body.innerHTML = `<div class="vonote">${ico('eye')}<span>View only. ${kindOf(f) === 'pdf' ? 'Showing the first page. ' : ''}Shared by ${esc((f.owners && f.owners[0] && f.owners[0].displayName) || 'the owner')}.</span></div><img src="${viewerUrl}" alt="">
+      ${f.webViewLink ? `<a class="linkbtn" href="${esc(f.webViewLink)}" target="_blank" rel="noopener">See all pages in Google Drive</a>` : ''}`;
+  } catch {
+    body.innerHTML = `<div class="empty">This document is shared with you as <b>view only</b>, so SENTRA can't show it here.<br><br>
+      ${f.webViewLink ? `<a class="bigbtn" style="display:inline-grid;place-items:center;text-decoration:none" href="${esc(f.webViewLink)}" target="_blank" rel="noopener">Open in Google Drive</a>` : ''}</div>`;
+  }
+}
+
+/* --- share sheet --------------------------------------------------------------------------- */
+function shareSheet(preset) {
+  // preset: { item } for one category/document, or nothing to choose
+  let level = 'download', notify = true, pick = preset && preset.item ? 'item' : 'everything';
+  const chosen = new Set();
+  const draw = () => {
+    const known = people();
+    const bd = sheet(`<h3>Share ${preset && preset.item ? `“${esc(preset.item.name)}”` : ''}</h3>
+      <div class="field"><label>Their Gmail address</label><input id="shmail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="name@gmail.com" value="${esc(bd0.mail || '')}" list="shpeople">
+        <datalist id="shpeople">${known.map(e => `<option value="${esc(e)}">`).join('')}</datalist></div>
+      ${known.length ? `<div class="pchips">${known.map(e => `<button class="pchip" data-mail="${esc(e)}">${esc(e)}</button>`).join('')}</div>` : ''}
+      ${preset && preset.item ? '' : `<div class="label" style="margin:14px 6px 8px">What to share</div>
+        <button class="opt ${pick === 'everything' ? 'sel' : ''}" data-pick="everything"><span class="oi">${ico('folder')}</span>Everything in SENTRA</button>
+        <button class="opt ${pick === 'some' ? 'sel' : ''}" data-pick="some"><span class="oi">${ico('checks')}</span>Choose categories</button>
+        ${pick === 'some' ? `<div class="catpick">${S.sections.map(s => `<label class="xrow"><input type="checkbox" data-cat="${s.id}" ${chosen.has(s.id) ? 'checked' : ''}><span>${esc(s.name)}<small>${(S.files[s.id] || []).length} documents</small></span></label>`).join('')}</div>` : ''}`}
+      <div class="label" style="margin:14px 6px 8px">What they can do</div>
+      ${Object.entries(LEVELS).map(([k, l]) => `<button class="opt lvl ${level === k ? 'sel' : ''}" data-level="${k}"><span class="oi">${ico(level === k ? 'check' : l.icon)}</span><span class="lt"><b>${l.label}</b><small>${l.note}</small></span></button>`).join('')}
+      ${level === 'view' ? '<p class="note">“View only” applies to everyone who views these documents, and their SENTRA shows a preview instead of the full file.</p>' : ''}
+      <label class="xrow" style="margin-top:10px"><input type="checkbox" id="shnotify" ${notify ? 'checked' : ''}><span>Email them a link to SENTRA<small>Google sends the email from your account</small></span></label>
+      <div class="row" style="margin-top:12px"><button data-a="close">Cancel</button><button class="primary" data-a="share">Share</button></div>`,
+      async (a) => { if (a === 'share') doShare(bd); });
+    bd.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-pick],[data-level],[data-mail]'); if (!t) return;
+      bd0.mail = $('#shmail', bd).value.trim(); notify = $('#shnotify', bd).checked;
+      bd.querySelectorAll('[data-cat]').forEach(c => c.checked ? chosen.add(c.dataset.cat) : chosen.delete(c.dataset.cat));
+      if (t.dataset.pick) pick = t.dataset.pick;
+      if (t.dataset.level) level = t.dataset.level;
+      if (t.dataset.mail) bd0.mail = t.dataset.mail;
+      draw();
+    });
+  };
+  const bd0 = { mail: (preset && preset.email) || '' };
+  const doShare = async (bd) => {
+    const email = $('#shmail', bd).value.trim().toLowerCase(); notify = $('#shnotify', bd).checked;
+    bd.querySelectorAll('[data-cat]').forEach(c => c.checked ? chosen.add(c.dataset.cat) : chosen.delete(c.dataset.cat));
+    if (!validEmail(email)) return toast('Type a valid email address');
+    if (email === (me().email || '').toLowerCase()) return toast('That is your own account');
+    let items;
+    if (preset && preset.item) items = [preset.item];
+    else if (pick === 'everything') items = [{ id: ROOT_ID, name: 'SENTRA (everything)', mimeType: FOLDER }];
+    else items = S.sections.filter(s => chosen.has(s.id)).map(s => ({ id: s.id, name: s.name, mimeType: FOLDER, properties: s.viewOnly ? { sentraViewOnly: '1' } : {} }));
+    if (!items.length) return toast('Choose at least one category');
+    const step = progressSheet(`Sharing with ${email}…`, items.length);
+    try {
+      for (const [i, it] of items.entries()) { await shareItem(it, email, level, notify); step(i + 1); }
+      closeSheet(); toast('Shared ✓');
+      items.forEach(it => { const sec = S.sections.find(s => s.id === it.id); if (sec) sec.shared = true; });
+      saveListing(); render();
+      if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email);
+    } catch (e) {
+      closeSheet();
+      if (/invalid|not.*found|notify/i.test(e.message || '') && !notify) toast('Google needs to email this person first. Turn on “Email them a link” and try again.', 5000);
+      else handleErr(e);
+    }
+  };
+  draw();
+}
+function allowHelper(email, after) {
+  const bd = sheet(`<h3>One more step: allow ${esc(email)}</h3>
+    <p class="note">SENTRA is in Google's testing mode, so only people on its list can sign in. Add them once (about 30 seconds):</p>
+    <ol class="steps"><li><b>Copy their email</b> <button class="dbtn small" data-copy="${esc(email)}">Copy</button></li>
+      <li><b>Open the Google page</b>, scroll to <b>Test users</b>, tap <b>+ Add users</b>, paste, then <b>Save</b>.<br><a class="dbtn small" style="display:inline-block;margin-top:8px;text-decoration:none" href="${CFG.allowListUrl}" target="_blank" rel="noopener">Open Google page</a></li>
+      <li>Come back and tap <b>Done</b>.</li></ol>
+    <div class="row"><button data-a="close">Later</button><button class="primary" data-a="done">Done</button></div>`,
+    (a) => { if (a === 'done') { markAllowed(email); closeSheet(); toast('They can now sign in to SENTRA ✓'); render(); if (after) after(); } });
+  bd.addEventListener('click', (e) => { const c = e.target.closest('[data-copy]'); if (c) copyText(c.dataset.copy); });
+}
+async function personSheet(email) {
+  const bd = sheet(`<h3>${esc(email)}</h3><div class="spinner"></div>`);
+  let items;
+  try { items = await sharedWith(email); } catch (e) { closeSheet(); return handleErr(e); }
+  if (!document.body.contains(bd)) return;
+  const nameOf = (it) => it.id === ROOT_ID ? 'Everything in SENTRA' : it.name;
+  const iconOf = (it) => it.id === ROOT_ID ? ico('folder') : it.mimeType === FOLDER ? catIcon(it.name).html : fileIcon(it);
+  const owner = isOwnerOfApp();
+  const html = `<h3>${esc(email)}</h3>
+    ${owner ? (allowedList().includes(email) ? '<p class="sub">✓ Allowed to sign in to SENTRA</p>' : `<button class="opt" data-a="allow"><span class="oi">${ico('lock')}</span>Allow them to sign in to SENTRA<span class="v">1 step</span></button>`) : ''}
+    <div class="label" style="margin:12px 6px 8px">Shared with them</div>
+    ${items.length ? items.map(it => `<div class="drow pitem"><span class="pic">${iconOf(it)}</span><div class="dv"><b>${esc(nameOf(it))}</b><small>${LEVELS[it.level].label}</small></div><button class="txtbtn danger" data-stop="${it.id}">Stop</button></div>`).join('')
+      : '<p class="note">Nothing is shared with this person right now.</p>'}
+    <div class="row" style="margin-top:14px"><button data-a="close">Close</button><button class="primary" data-a="more">Share more</button></div>
+    ${items.length ? `<button class="opt danger" data-a="stopall" style="margin-top:8px"><span class="oi">${ico('x')}</span>Stop sharing everything with them</button>` : ''}`;
+  bd.querySelector('.sheet').innerHTML = '<div class="grab"></div>' + html;
+  bd.onclick = null;
+  bd.addEventListener('click', async (e) => {
+    const st = e.target.closest('[data-stop]');
+    if (st) {
+      const it = items.find(x => x.id === st.dataset.stop); st.disabled = true; st.textContent = '…';
+      try { await stopSharing(it, email); toast('Stopped sharing ✓'); personSheet(email); } catch (er) { handleErr(er); }
+      return;
+    }
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    if (a.dataset.a === 'allow') return allowHelper(email);
+    if (a.dataset.a === 'more') return shareSheet({ email });
+    if (a.dataset.a === 'stopall') {
+      if (!await confirmBox('Stop sharing everything?', `${email} will lose access to everything you shared with them. Copies they already downloaded can't be taken back.`, 'Stop sharing')) return;
+      const step = progressSheet('Stopping…', items.length);
+      for (const [i, it] of items.entries()) { await stopSharing(it, email).catch(() => {}); step(i + 1); }
+      closeSheet(); toast('Stopped sharing ✓'); render();
+    }
+  });
+}
+
+/* --- invite a friend to use SENTRA for their own documents (nothing of yours is shared) --- */
+function inviteText(email) {
+  return `Hi! I use SENTRA to keep important documents organised in my own Google Drive. You can use it too: your documents stay in your own Drive, private to you.
+
+1. Open ${CFG.appUrl} in Safari (iPhone) or Chrome (Android)
+2. iPhone: tap Share → Add to Home Screen. Android: tap ⋮ → Install app
+3. Open SENTRA, create a PIN and connect your Google account (${email})
+
+Google may say the app isn't verified yet. Tap Continue.`;
+}
+async function sendInvite(email) {
+  const text = inviteText(email);
+  if (navigator.share) { try { await navigator.share({ title: 'SENTRA', text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  copyText(text); toast('Invite copied. Paste it in WhatsApp or a message.', 3500);
+}
+function inviteSheet() {
+  const bd = sheet(`<h3>Invite a friend to SENTRA</h3>
+    <p class="note">They get their own SENTRA with their own documents in their own Google Drive. <b>Nothing of yours is shared.</b></p>
+    <div class="field"><label>Their Gmail address</label><input id="invmail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="name@gmail.com"></div>
+    ${isOwnerOfApp() ? '' : '<p class="note">Only the person who set up SENTRA can allow new people to sign in. After sending the invite, ask them to allow this email.</p>'}
+    <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="next">Next</button></div>`,
+    (a) => {
+      if (a !== 'next') return;
+      const email = $('#invmail', bd).value.trim().toLowerCase();
+      if (!validEmail(email)) return toast('Type a valid email address');
+      closeSheet();
+      const send = () => sheet(`<h3>Send the invite</h3><p class="note">This opens your share menu (WhatsApp, Messages, Mail…) with the link and short instructions for ${esc(email)}.</p>
+        <div class="row"><button data-a="close">Done</button><button class="primary" data-a="send">Send invite</button></div>`, (b) => { if (b === 'send') sendInvite(email); });
+      if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email, send); else send();
+    });
+  setTimeout(() => { const i = $('#invmail', bd); i && i.focus(); }, 60);
+}
+
+/* --- Shared screen --------------------------------------------------------------------------- */
+function renderShared() {
+  const tab = S.route.tab || 'withme';
+  let body = '';
+  if (tab === 'withme') {
+    const list = S.shared || [];
+    if (!token() && !list.length) body = '<div class="empty">Connect to Google Drive to see what others shared with you.</div>';
+    else if (!list.length) body = `<div class="empty">Nothing has been shared with you yet.<br><small>When someone shares documents with you in SENTRA, they appear here.</small></div>`;
+    else {
+      const groups = {};
+      list.forEach(f => { const o = (f.owners && f.owners[0]) || {}; const k = o.emailAddress || 'unknown'; (groups[k] = groups[k] || { name: o.displayName || k, items: [] }).items.push(f); });
+      body = Object.values(groups).map(g => `<div class="headrow" style="margin-top:6px"><h3 style="font-size:16.5px">From ${esc(g.name)}</h3></div>
+        <div class="list">${g.items.map(f => f.mimeType === FOLDER
+          ? `<div class="file secrow" data-shared-open="${f.id}">${catIcon(f.name).html}<div class="meta"><div class="t">${esc(f.name === 'SENTRA' ? 'Everything' : f.name)}</div><div class="s"><span class="acc ${accessOf(f)}">${LEVELS[accessOf(f)].label}</span></div></div><span class="chev">${ico('right')}</span></div>`
+          : fileRow({ ...f, _sec: 'shared' })).join('')}</div>`).join('');
+    }
+  } else {
+    const list = people();
+    body = `<button class="bigbtn wide" data-act="sharenew">${ico('plus')} Share with someone</button>
+      <button class="bigbtn wide secondary" data-act="invite" style="margin-top:10px">${ico('send')} Invite a friend to use SENTRA</button>
+      ${list.length ? `<div class="list" style="margin-top:14px">${list.map(e => `<div class="file secrow" data-person="${esc(e)}"><span class="av sm">${esc(e[0].toUpperCase())}</span><div class="meta"><div class="t">${esc(e)}</div><div class="s">${isOwnerOfApp() && !allowedList().includes(e) ? '<span class="acc warn">Not allowed to sign in yet</span>' : 'Tap to see or change access'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}</div>`
+        : '<div class="empty">You haven\'t shared anything yet.</div>'}
+      <p class="note">People need their own Google account. They open ${esc(CFG.appUrl)} , add it to their home screen and connect their Google account.</p>`;
+  }
+  $('#app').innerHTML = `<div class="screen">
+    <div class="topbar"><h2 style="font-size:24px">Shared</h2><button class="iconbtn" data-act="sharedrefresh" aria-label="Refresh">${ico('refresh')}</button></div>
+    <div class="content">${updateBanner()}${signInBanner()}
+      <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}People</button></div>
+      <div style="height:14px"></div>${body}</div>${bottomNav('shared')}</div>`;
+}
+
+/* ------------------------------------------------------------------ several documents at once */
+function progressSheet(title, total) {
+  const bd = sheet(`<h3>${esc(title)}</h3><p class="sub" id="bpc">0 of ${total}</p><div class="progress"><i id="bpp"></i></div><p class="note">Please keep SENTRA open.</p>`);
+  bd.dataset.busy = '1';
+  return (n) => { const c = $('#bpc', bd), p = $('#bpp', bd); if (c) c.textContent = `${n} of ${total}`; if (p) p.style.width = (n / total * 100) + '%'; };
+}
+async function bulkAction(kind) {
+  const sec = S.route.id;
+  const files = [...S.sel].map(findFile).filter(Boolean);
+  if (!files.length) return;
+  const n = files.length, docs = `${n} document${n > 1 ? 's' : ''}`;
+  const finish = async (msg) => { S.sel = null; await saveListing(); closeSheet(); if (msg) toast(msg); render(); };
+  try {
+    if (kind === 'send') {
+      const step = progressSheet(`Preparing ${docs}…`, n); const blobs = [];
+      for (const [i, f] of files.entries()) { const b = await download(f); blobs.push(new File([b], f.name, { type: b.type || f.mimeType || 'application/octet-stream' })); step(i + 1); }
+      const bd = sheet(`<h3>Send ${docs}</h3><p class="note">Sends copies of the files. Your Google Drive stays private.</p>
+        <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="go">Send now</button></div>`, async (a) => {
+        if (a !== 'go') return;
+        closeSheet();
+        if (navigator.canShare && navigator.canShare({ files: blobs })) {
+          try { await navigator.share({ files: blobs }); S.sel = null; render(); }
+          catch (e) { if (e.name !== 'AbortError') toast('Could not share: ' + e.message, 3500); }
+        } else { for (const f of blobs) await shareBlob(f, f.name); }
+      });
+      return;
+    }
+    if (kind === 'move' || kind === 'copy') {
+      const to = await pickSection(`${kind === 'move' ? 'Move' : 'Copy'} ${docs} to…`, sec); if (!to) return;
+      const step = progressSheet(`${kind === 'move' ? 'Moving' : 'Copying'} ${docs}…`, n);
+      for (const [i, f] of files.entries()) {
+        const u = kind === 'move' ? await moveItem(f, to) : await copyItem(f, to);
+        if (kind === 'move') removeFile(f._sec, f.id);
+        (S.files[to] = S.files[to] || []).push(u); step(i + 1);
+      }
+      sortFiles(to);
+      return finish(`${kind === 'move' ? 'Moved' : 'Copied'} ${docs} to ${sectionName(to)}`);
+    }
+    if (kind === 'offline') {
+      const step = progressSheet(`Saving ${docs} on this phone…`, n);
+      for (const [i, f] of files.entries()) { await download(f); step(i + 1); }
+      return finish(`${docs} saved on this phone`);
+    }
+    if (kind === 'delete') {
+      if (!await confirmBox(`Delete ${docs}?`, `${n > 1 ? 'They' : 'It'} will go to your Google Drive Bin. You can restore ${n > 1 ? 'them' : 'it'} from there for 30 days.`)) return;
+      const step = progressSheet(`Deleting ${docs}…`, n);
+      for (const [i, f] of files.entries()) {
+        await trashItem(f.id); removeFile(f._sec, f.id); await idbDel('files', f.id).catch(() => {}); S.offlineIds.delete(f.id); step(i + 1);
+      }
+      return finish(`${docs} moved to Drive Bin`);
+    }
+  } catch (e) { await saveListing().catch(() => {}); closeSheet(); render(); handleErr(e); }
+}
+function sortMenu() {
+  const cur = localStorage.getItem(LS.sort) || 'modified';
+  sheet(`<h3>Sort by</h3>${SORTS.map(([k, l]) => `<button class="opt ${cur === k ? 'sel' : ''}" data-a="${k}"><span class="oi">${ico(cur === k ? 'check' : 'sort')}</span>${l}</button>`).join('')}`,
+    (a) => { localStorage.setItem(LS.sort, a); closeSheet(); render(); });
+}
+function lockAfterMenu() {
+  const opts = [[0, 'Immediately'], [60000, 'After 1 minute'], [300000, 'After 5 minutes'], [900000, 'After 15 minutes']];
+  sheet(`<h3>Lock when I leave the app</h3>${opts.map(([v, l]) => `<button class="opt ${lockAfterMs() === v ? 'sel' : ''}" data-a="${v}"><span class="oi">${ico(lockAfterMs() === v ? 'check' : 'clock')}</span>${l}</button>`).join('')}`,
+    (a) => { localStorage.setItem(LS.lockAfter, a); closeSheet(); render(); });
+}
+async function saveAllOffline() {
+  const files = allFiles().filter(f => !S.offlineIds.has(f.id));
+  if (!files.length) return toast('Everything is already saved on this phone');
+  const bd = sheet(`<h3>Saving on this phone…</h3><p class="sub" id="offc">0 of ${files.length}</p><div class="progress"><i id="offp"></i></div><p class="note">You can keep using the app.</p>`);
+  let n = 0;
+  for (const f of files) {
+    try { await download(f); } catch (e) { if (e instanceof AuthError) { closeSheet(); return handleErr(e); } }
+    n++; const c = $('#offc', bd), p = $('#offp', bd); if (c) c.textContent = `${n} of ${files.length}`; if (p) p.style.width = (n / files.length * 100) + '%';
+  }
+  closeSheet(); toast('All documents saved on this phone ✓'); render();
+}
+async function updateApp() {
+  if (!UPDATE) { toast('Checking for updates…'); await checkUpdate(); if (!UPDATE) return toast('You have the newest version ✓'); }
+  toast('Updating…');
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) { await reg.update(); if (reg.waiting) reg.waiting.postMessage('skipWaiting'); }
+    const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k)));
+  } catch {}
+  sessionStorage.setItem(SS.unlockedAt, Date.now());
+  setTimeout(() => location.reload(), 600);
+}
+
+/* ------------------------------------------------------------------ update check */
+let UPDATE = null; // {version, notes} when a newer version is on GitHub
+async function checkUpdate() {
+  if (!navigator.onLine) return;
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    const newer = j.version && j.version.split('.').map(Number).reduce((acc, n, i) => acc !== 0 ? acc : n - (VERSION.split('.').map(Number)[i] || 0), 0) > 0;
+    const had = !!UPDATE; UPDATE = newer ? j : null;
+    if (!!UPDATE !== had && AES) render();
+  } catch {}
+}
+function updateBanner() {
+  if (!UPDATE) return '';
+  return `<div class="banner update"><span class="grow"><b>New version available</b>${UPDATE.notes ? `<br><small>${esc(UPDATE.notes)}</small>` : ''}</span><button data-act="update">Update</button></div>`;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+
+/* ------------------------------------------------------------------ installing on Android, and leaving in-app browsers */
+let installEvt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isAndroid = /Android/i.test(navigator.userAgent);
+const inAppBrowser = () => /FBAN|FBAV|FB_IAB|Instagram|Snapchat|musical_ly|Bytedance|Line\/|WhatsApp|; wv\)/i.test(navigator.userAgent);
+function installBar() {
+  let bar = document.getElementById('installbar');
+  const dismissed = Number(localStorage.getItem('sentra.installHide') || 0) > Date.now();
+  let html = '';
+  if (!isStandalone() && inAppBrowser()) {
+    html = `<span class="ib-ic">${ico('external')}</span><span class="grow"><b>Open SENTRA in ${isAndroid ? 'Chrome' : 'Safari'}</b><small>This app's built-in browser can't install SENTRA. Tap ⋮ or ⋯ and choose “Open in ${isAndroid ? 'Chrome' : 'browser'}”.</small></span>
+      <button class="ib-copy" data-ib="copy">Copy link</button>`;
+  } else if (!isStandalone() && isAndroid && installEvt && !dismissed) {
+    html = `<img src="icons/icon-192.png" alt=""><span class="grow"><b>Install SENTRA</b><small>Add it to your phone like a normal app.</small></span>
+      <button class="ib-go" data-ib="install">Install</button><button class="ib-x" data-ib="hide" aria-label="Not now">${ico('x')}</button>`;
+  }
+  document.body.classList.toggle('has-ib', !!html);
+  if (!html) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'installbar'; document.body.appendChild(bar);
+    bar.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-ib]'); if (!b) return;
+      if (b.dataset.ib === 'copy') copyText(CFG.appUrl);
+      if (b.dataset.ib === 'hide') { localStorage.setItem('sentra.installHide', Date.now() + 7 * 864e5); installBar(); }
+      if (b.dataset.ib === 'install' && installEvt) { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => ({})); installEvt = null; installBar(); if (r.outcome === 'accepted') toast('SENTRA is being added to your phone ✓'); }
+    });
+  }
+  bar.innerHTML = html;
+}
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; installBar(); });
+window.addEventListener('appinstalled', () => { installEvt = null; installBar(); });
+
+/* ------------------------------------------------------------------ start */
+async function start() {
+  const routeSaved = sessionStorage.getItem(SS.route); if (routeSaved) { try { S.route = JSON.parse(routeSaved); } catch {} sessionStorage.removeItem(SS.route); }
+  S.offlineIds = new Set(await idbKeys('files').catch(() => []));
+  await loadTexts();
+  await checkOwner().catch(() => {});
+  await countPending();
+  await loadListing();
+  render();
+  const reopen = sessionStorage.getItem(SS.reopen); sessionStorage.removeItem(SS.reopen);
+  if (reopen) { const f = findFile(reopen); if (f) openFile(f); }
+  checkUpdate();
+  if (token()) { await refreshAll(true); flushQueue(); }
+  else silentReconnect();
+}
+async function boot() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  const r = readRedirect();
+  if (r && r.error && !/access_denied|interaction_required|login_required|consent_required|account_selection_required/.test(r.error)) setTimeout(() => toast('Google sign-in did not finish (' + r.error + ')'), 400);
+  installBar();
+  if (await resumeFromSession()) return start();
+  renderLock();
+}
+boot();
