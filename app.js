@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.8.2';
+const VERSION = '1.8.3';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
