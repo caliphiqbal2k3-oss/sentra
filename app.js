@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.7.3';
+const VERSION = '1.8.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -745,6 +745,7 @@ function render() {
   else if (r.name === 'section') renderSection(r.id);
   else if (r.name === 'settings') renderSettings();
   else if (r.name === 'shared') renderShared();
+  else if (r.name === 'friend') renderFriend();
   if (S._keepScroll) window.scrollTo(0, y);
   S._keepScroll = true;
   const t = $('.topbar'); t && t.classList.toggle('scrolled', window.scrollY > 4);
@@ -939,7 +940,7 @@ function renderSection(id) {
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}${shr ? `<div class="status"><span class="dot ok">${ico('users')}</span>Shared by ${esc(((folder.owners || [])[0] || {}).displayName || 'someone')} · <span class="acc ${accessOf(folder)}">${LEVELS[accessOf(folder)].label}</span></div>` : statusLine()}
       ${chips}${listHtml}
     </div>
-    ${S.sel ? `<nav class="selactions">${[['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
+    ${S.sel ? `<nav class="selactions">${[['share', 'users', 'Share'], ['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
       `<button class="${a === 'delete' ? 'danger' : ''}" data-bulk="${a}" ${S.sel.size ? '' : 'disabled'}>${ico(ic)}<span>${l}</span></button>`).join('')}</nav>`
     : (!shr || caps(folder).canAddChildren) ? `<button class="fab" data-act="add" aria-label="Add document">${ico('plus')}</button>` : ''}</div>`;
 }
@@ -962,7 +963,7 @@ function renderSettings() {
       <div class="label">Offline</div>
       <div class="group">${opt('alloffline', 'download', 'Save all on this phone', S.offlineIds.size + ' saved')}${opt('clearoffline', 'trash', 'Remove offline copies')}</div>
       <div class="label">Sharing</div>
-      <div class="group">${opt('nav-shared', 'users', 'People & sharing', people().length ? people().length + ' people' : '')}${opt('invite', 'send', 'Invite a friend to use SENTRA')}</div>
+      <div class="group">${opt('nav-shared', 'users', 'People & sharing', people().length ? people().length + ' people' : '')}${opt('addfriend', 'plus', 'Add a friend')}</div>
       <div class="label">Google Drive</div>
       <div class="group"><a class="opt" href="https://drive.google.com/drive/folders/${ROOT_ID}" target="_blank" rel="noopener"><span class="oi">${ico('external')}</span>Open SENTRA folder in Drive</a>${token() ? opt('signout', 'logout', 'Disconnect Google', '', 'danger') : opt('signin', 'cloud', 'Connect Google Drive')}</div>
       <div class="label">App</div>
@@ -1204,7 +1205,13 @@ document.addEventListener('click', async (e) => {
   const stb = e.target.closest('[data-stab]');
   if (stb) { S.route = { name: 'shared', tab: stb.dataset.stab }; if (stb.dataset.stab === 'people' && !S._peopleChecked && token()) { S._peopleChecked = true; discoverPeople().then(render).catch(() => {}); } return render(); }
   const pr = e.target.closest('[data-person]');
-  if (pr) return personSheet(pr.dataset.person);
+  if (pr) return openFriend(pr.dataset.person);
+  const lv = e.target.closest('[data-lvl]');
+  if (lv) { const it = ((S.friendItems || {})[S.route.email] || []).find(x => x.id === lv.dataset.lvl); if (it) levelMenu(it, S.route.email); return; }
+  const sti = e.target.closest('[data-stopit]');
+  if (sti) { const it = ((S.friendItems || {})[S.route.email] || []).find(x => x.id === sti.dataset.stopit); if (!it) return; sti.disabled = true; sti.textContent = '…'; try { await stopSharing(it, S.route.email); toast('Stopped sharing ✓'); } catch (er) { handleErr(er); } return loadFriend(S.route.email); }
+  const sp = e.target.closest('[data-sharepick]');
+  if (sp) return shareSheet({ email: S.route.email, pick: sp.dataset.sharepick });
   const so = e.target.closest('[data-sec-open]');
   if (so) { history.pushState({ r: 1 }, ''); return go({ name: 'section', id: so.dataset.secOpen }); }
   const fc = e.target.closest('[data-filter]');
@@ -1223,7 +1230,8 @@ document.addEventListener('click', async (e) => {
     if (act === 'settings') { if (S.route.name !== 'settings') history.pushState({ r: 1 }, ''); return go({ name: 'settings' }); }
     if (act === 'nav-shared') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: (S.route.name === 'shared' && S.route.tab) || 'withme' }); if (token()) loadShared().catch(() => {}); return; }
     if (act === 'sharenew') return shareSheet();
-    if (act === 'invite') return inviteSheet();
+    if (act === 'invite' || act === 'addfriend') return addFriendFlow();
+    if (['allowfriend', 'reinvite', 'stopallfriend', 'removefriend'].includes(act)) return friendAction(act, b);
     if (act === 'sharedrefresh') { toast('Refreshing…'); S.sfiles = {}; await loadShared().catch(handleErr); if (S.route.tab === 'people') await discoverPeople().catch(() => {}); return render(); }
     if (act === 'nav-home') { if (S.route.name !== 'home') { if (history.state && history.state.r) history.back(); else go({ name: 'home' }); } else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (act === 'focussearch') { const qi = $('#q'); if (qi) { qi.focus(); qi.scrollIntoView({ block: 'center', behavior: 'smooth' }); } return; }
@@ -1262,6 +1270,7 @@ document.addEventListener('click', async (e) => {
 window.addEventListener('popstate', () => {
   if ($('.viewer')) { closeViewer(); return; }
   if (S.sel) { S.sel = null; }
+  if (S.route.name === 'friend') return go({ name: 'shared', tab: 'people' });
   if (S.route.name === 'section' && S.route.shared) return go({ name: 'shared', tab: 'withme' });
   if (S.route.name !== 'home') go({ name: 'home' });
 });
@@ -1750,62 +1759,205 @@ async function viewOnlyPreview(f, body) {
 }
 
 /* --- share sheet --------------------------------------------------------------------------- */
-function shareSheet(preset) {
-  // preset: { item } for one category/document, or nothing to choose
-  let level = 'download', notify = true, pick = preset && preset.item ? 'item' : 'everything';
-  const chosen = new Set();
+function shareSheet(preset = {}) {
+  // preset: { items: [...] } fixed things to share, { email } a friend, { pick: 'everything'|'cats'|'docs' }
+  const fixed = preset.items && preset.items.length ? preset.items : (preset.item ? [preset.item] : null);
+  let level = 'download', notify = false, pick = fixed ? 'fixed' : (preset.pick || 'docs'), filter = '';
+  const chosenCats = new Set(), chosenDocs = new Set();
+  const st = { mail: preset.email || '' };
+  const title = fixed ? (fixed.length === 1 ? `Share “${esc(fixed[0].name)}”` : `Share ${fixed.length} documents`) : 'Share';
+  const docPicker = () => {
+    const q = filter.toLowerCase();
+    return `<div class="field" style="margin-top:4px"><input id="docfilter" placeholder="Find a document" value="${esc(filter)}" autocomplete="off"></div>
+      <div class="catpick">${S.sections.map(s => {
+        const docs = (S.files[s.id] || []).filter(f => !q || f.name.toLowerCase().includes(q));
+        if (!docs.length) return '';
+        return `<div class="label" style="margin:10px 8px 6px">${esc(s.name)}</div>${docs.map(f => `<label class="xrow"><input type="checkbox" data-doc="${f.id}" ${chosenDocs.has(f.id) ? 'checked' : ''}><span>${esc(f.name)}<small>${fmtSize(f.size)}</small></span></label>`).join('')}`;
+      }).join('')}</div>`;
+  };
+  const collect = (bd) => {
+    const m = $('#shmail', bd); if (m) st.mail = m.value.trim();
+    const n = $('#shnotify', bd); if (n) notify = n.checked;
+    const fl = $('#docfilter', bd); if (fl) filter = fl.value;
+    bd.querySelectorAll('[data-cat]').forEach(c => c.checked ? chosenCats.add(c.dataset.cat) : chosenCats.delete(c.dataset.cat));
+    bd.querySelectorAll('[data-doc]').forEach(c => c.checked ? chosenDocs.add(c.dataset.doc) : chosenDocs.delete(c.dataset.doc));
+  };
   const draw = () => {
     const known = people();
-    const bd = sheet(`<h3>Share ${preset && preset.item ? `“${esc(preset.item.name)}”` : ''}</h3>
-      <div class="field"><label>Their Gmail address</label><input id="shmail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="name@gmail.com" value="${esc(bd0.mail || '')}" list="shpeople">
-        <datalist id="shpeople">${known.map(e => `<option value="${esc(e)}">`).join('')}</datalist></div>
-      ${known.length ? `<div class="pchips">${known.map(e => `<button class="pchip" data-mail="${esc(e)}">${esc(e)}</button>`).join('')}</div>` : ''}
-      ${preset && preset.item ? '' : `<div class="label" style="margin:14px 6px 8px">What to share</div>
-        <button class="opt ${pick === 'everything' ? 'sel' : ''}" data-pick="everything"><span class="oi">${ico('folder')}</span>Everything in SENTRA</button>
-        <button class="opt ${pick === 'some' ? 'sel' : ''}" data-pick="some"><span class="oi">${ico('checks')}</span>Choose categories</button>
-        ${pick === 'some' ? `<div class="catpick">${S.sections.map(s => `<label class="xrow"><input type="checkbox" data-cat="${s.id}" ${chosen.has(s.id) ? 'checked' : ''}><span>${esc(s.name)}<small>${(S.files[s.id] || []).length} documents</small></span></label>`).join('')}</div>` : ''}`}
+    const bd = sheet(`<h3>${title}</h3>
+      ${preset.email ? `<p class="sub">With ${esc(preset.email)}</p>` : `<div class="field"><label>Friend's Gmail address</label><input id="shmail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="name@gmail.com" value="${esc(st.mail)}"></div>
+      ${known.length ? `<div class="pchips">${known.map(e => `<button class="pchip ${st.mail === e ? 'on' : ''}" data-mail="${esc(e)}">${esc(e)}</button>`).join('')}</div>` : ''}`}
+      ${fixed ? (fixed.length > 1 ? `<p class="note">${fixed.map(f => esc(f.name)).join(', ')}</p>` : '') : `<div class="label" style="margin:14px 6px 8px">What to share</div>
+        <div class="themeseg tabs three">${[['docs', 'doc', 'Documents'], ['cats', 'folder', 'Categories'], ['everything', 'checks', 'Everything']].map(([k, ic, l]) => `<button class="${pick === k ? 'on' : ''}" data-pick="${k}">${ico(ic)}${l}</button>`).join('')}</div>
+        ${pick === 'cats' ? `<div class="catpick">${S.sections.map(s => `<label class="xrow"><input type="checkbox" data-cat="${s.id}" ${chosenCats.has(s.id) ? 'checked' : ''}><span>${esc(s.name)}<small>${(S.files[s.id] || []).length} documents</small></span></label>`).join('')}</div>` : ''}
+        ${pick === 'docs' ? docPicker() : ''}
+        ${pick === 'everything' ? '<p class="note">All your categories and documents, including ones you add later.</p>' : ''}`}
       <div class="label" style="margin:14px 6px 8px">What they can do</div>
       ${Object.entries(LEVELS).map(([k, l]) => `<button class="opt lvl ${level === k ? 'sel' : ''}" data-level="${k}"><span class="oi">${ico(level === k ? 'check' : l.icon)}</span><span class="lt"><b>${l.label}</b><small>${l.note}</small></span></button>`).join('')}
       ${level === 'view' ? '<p class="note">“View only” applies to everyone who views these documents, and their SENTRA shows a preview instead of the full file.</p>' : ''}
-      <label class="xrow" style="margin-top:10px"><input type="checkbox" id="shnotify" ${notify ? 'checked' : ''}><span>Email them a link to SENTRA<small>Google sends the email from your account</small></span></label>
+      <label class="xrow" style="margin-top:10px"><input type="checkbox" id="shnotify" ${notify ? 'checked' : ''}><span>Also email them about it<small>Google sends the email from your account</small></span></label>
       <div class="row" style="margin-top:12px"><button data-a="close">Cancel</button><button class="primary" data-a="share">Share</button></div>`,
-      async (a) => { if (a === 'share') doShare(bd); });
+      async (a) => { if (a === 'share') { collect(bd); doShare(); } });
     bd.addEventListener('click', (e) => {
       const t = e.target.closest('[data-pick],[data-level],[data-mail]'); if (!t) return;
-      bd0.mail = $('#shmail', bd).value.trim(); notify = $('#shnotify', bd).checked;
-      bd.querySelectorAll('[data-cat]').forEach(c => c.checked ? chosen.add(c.dataset.cat) : chosen.delete(c.dataset.cat));
+      collect(bd);
       if (t.dataset.pick) pick = t.dataset.pick;
       if (t.dataset.level) level = t.dataset.level;
-      if (t.dataset.mail) bd0.mail = t.dataset.mail;
-      draw();
+      if (t.dataset.mail) st.mail = t.dataset.mail;
+      const y = $('.sheet', bd).scrollTop; draw(); const s2 = $('.sheet'); if (s2) s2.scrollTop = y;
     });
+    const fl = $('#docfilter', bd);
+    if (fl) fl.addEventListener('input', () => { collect(bd); const pos = fl.selectionStart; const y = $('.sheet', bd).scrollTop; draw(); const n = $('#docfilter'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } const s2 = $('.sheet'); if (s2) s2.scrollTop = y; });
   };
-  const bd0 = { mail: (preset && preset.email) || '' };
-  const doShare = async (bd) => {
-    const email = $('#shmail', bd).value.trim().toLowerCase(); notify = $('#shnotify', bd).checked;
-    bd.querySelectorAll('[data-cat]').forEach(c => c.checked ? chosen.add(c.dataset.cat) : chosen.delete(c.dataset.cat));
+  const doShare = async () => {
+    const email = (preset.email || st.mail).trim().toLowerCase();
     if (!validEmail(email)) return toast('Type a valid email address');
     if (email === (me().email || '').toLowerCase()) return toast('That is your own account');
     let items;
-    if (preset && preset.item) items = [preset.item];
-    else if (pick === 'everything') items = [{ id: ROOT_ID, name: 'SENTRA (everything)', mimeType: FOLDER }];
-    else items = S.sections.filter(s => chosen.has(s.id)).map(s => ({ id: s.id, name: s.name, mimeType: FOLDER, properties: s.viewOnly ? { sentraViewOnly: '1' } : {} }));
-    if (!items.length) return toast('Choose at least one category');
+    if (fixed) items = fixed;
+    else if (pick === 'everything') items = [{ id: ROOT_ID, name: 'Everything in SENTRA', mimeType: FOLDER }];
+    else if (pick === 'cats') items = S.sections.filter(s => chosenCats.has(s.id)).map(s => ({ id: s.id, name: s.name, mimeType: FOLDER, properties: s.viewOnly ? { sentraViewOnly: '1' } : {} }));
+    else items = allFiles().filter(f => chosenDocs.has(f.id));
+    if (!items.length) return toast(pick === 'cats' ? 'Choose at least one category' : 'Choose at least one document');
     const step = progressSheet(`Sharing with ${email}…`, items.length);
     try {
       for (const [i, it] of items.entries()) { await shareItem(it, email, level, notify); step(i + 1); }
       closeSheet(); toast('Shared ✓');
       items.forEach(it => { const sec = S.sections.find(s => s.id === it.id); if (sec) sec.shared = true; });
-      saveListing(); render();
+      S.sel = null; saveListing();
+      if (S.route.name === 'friend' && S.route.email === email) loadFriend(email); else render();
       if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email);
     } catch (e) {
       closeSheet();
-      if (/invalid|not.*found|notify/i.test(e.message || '') && !notify) toast('Google needs to email this person first. Turn on “Email them a link” and try again.', 5000);
+      if (/invalid|not.*found|notify/i.test(e.message || '') && !notify) toast('Google needs to email this person first. Turn on “Also email them” and try again.', 5000);
       else handleErr(e);
     }
   };
   draw();
 }
+
+/* --- friends: connect first, share later ------------------------------------------------------ */
+const friendInfo = () => { try { return JSON.parse(localStorage.getItem('sentra.friendInfo') || '{}'); } catch { return {}; } };
+function setFriendInfo(email, patch) { const all = friendInfo(); all[email] = { ...(all[email] || {}), ...patch }; localStorage.setItem('sentra.friendInfo', JSON.stringify(all)); }
+function removeFriend(email) {
+  localStorage.setItem(LS.people, JSON.stringify(people().filter(e => e !== email)));
+  const all = friendInfo(); delete all[email]; localStorage.setItem('sentra.friendInfo', JSON.stringify(all));
+}
+function addFriendFlow() {
+  const bd = sheet(`<h3>Add a friend</h3>
+    <p class="note">Connect first. Nothing is shared until you choose: <b>nothing, some documents, some categories or everything</b>, and you can change it any time.</p>
+    <div class="field"><label>Their Gmail address</label><input id="frmail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="name@gmail.com"></div>
+    <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="next">Next</button></div>`,
+    (a) => {
+      if (a !== 'next') return;
+      const email = $('#frmail', bd).value.trim().toLowerCase();
+      if (!validEmail(email)) return toast('Type a valid email address');
+      if (email === (me().email || '').toLowerCase()) return toast('That is your own account');
+      rememberPerson(email); setFriendInfo(email, { added: Date.now() });
+      closeSheet();
+      const next = () => inviteStep(email);
+      if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email, next); else next();
+    });
+  setTimeout(() => { const i = $('#frmail', bd); i && i.focus(); }, 60);
+}
+function inviteStep(email) {
+  sheet(`<h3>Send ${esc(email)} the app</h3>
+    <p class="note">Opens your share menu (WhatsApp, Messages, Mail…) with the SENTRA link and short setup steps.</p>
+    ${isOwnerOfApp() ? '' : '<p class="note">Only the person who set up SENTRA can allow new people to sign in, so also ask them to allow this email.</p>'}
+    <button class="opt" data-a="send"><span class="oi">${ico('send')}</span>Send invite</button>
+    <button class="opt" data-a="skip"><span class="oi">${ico('check')}</span>They already have SENTRA</button>`,
+    (a) => {
+      if (a === 'send') { sendInvite(email); setFriendInfo(email, { invited: Date.now() }); }
+      closeSheet(); setTimeout(() => shareChoice(email), a === 'send' ? 600 : 0);
+    });
+}
+function shareChoice(email) {
+  sheet(`<h3>Share something with ${esc(email)}?</h3>
+    <button class="opt" data-a="none"><span class="oi">${ico('x')}</span>Nothing for now</button>
+    <button class="opt" data-a="docs"><span class="oi">${ico('doc')}</span>Some documents</button>
+    <button class="opt" data-a="cats"><span class="oi">${ico('folder')}</span>Some categories</button>
+    <button class="opt" data-a="everything"><span class="oi">${ico('checks')}</span>Everything</button>`,
+    (a) => { closeSheet(); if (a === 'none') { toast('Friend added ✓'); return openFriend(email); } openFriend(email); shareSheet({ email, pick: a }); });
+}
+function openFriend(email) {
+  if (S.route.name !== 'friend') history.pushState({ r: 1 }, '');
+  go({ name: 'friend', email }); loadFriend(email);
+}
+async function loadFriend(email) {
+  S.friendItems = S.friendItems || {};
+  S.friendItems[email] = null; render();
+  try { S.friendItems[email] = await sharedWith(email); } catch (e) { S.friendItems[email] = []; handleErr(e); }
+  if (S.route.name === 'friend' && S.route.email === email) render();
+}
+async function changeLevel(item, email, level) {
+  const r = await gfetch(`${API}/files/${item.id}/permissions?fields=permissions(id,emailAddress,role)`);
+  const p = ((await r.json()).permissions || []).find(x => (x.emailAddress || '').toLowerCase() === email);
+  if (!p) throw new Error('This is no longer shared with them.');
+  const role = LEVELS[level].role;
+  if (p.role !== role) await driveJSON(`${API}/files/${item.id}/permissions/${p.id}?fields=id`, 'PATCH', { role });
+  if (level === 'view') await setViewOnly(item, true);
+  else if (item.level === 'view') await setViewOnly(item, false);
+}
+function levelMenu(item, email) {
+  sheet(`<h3>${esc(item.id === ROOT_ID ? 'Everything in SENTRA' : item.name)}</h3><p class="sub">What ${esc(email)} can do</p>
+    ${Object.entries(LEVELS).map(([k, l]) => `<button class="opt lvl ${item.level === k ? 'sel' : ''}" data-a="${k}"><span class="oi">${ico(item.level === k ? 'check' : l.icon)}</span><span class="lt"><b>${l.label}</b><small>${l.note}</small></span></button>`).join('')}
+    <button class="opt danger" data-a="stop"><span class="oi">${ico('x')}</span>Stop sharing this</button>`,
+    async (a) => {
+      closeSheet();
+      try {
+        if (a === 'stop') { await stopSharing(item, email); toast('Stopped sharing ✓'); }
+        else if (a !== item.level) { toast('Changing…'); await changeLevel(item, email, a); toast(`Now: ${LEVELS[a].label} ✓`); }
+        loadFriend(email);
+      } catch (e) { handleErr(e); }
+    });
+}
+function renderFriend() {
+  const email = S.route.email;
+  const items = (S.friendItems || {})[email];
+  const theirs = (S.shared || []).filter(f => ((f.owners || [])[0] || {}).emailAddress && f.owners[0].emailAddress.toLowerCase() === email);
+  const info = friendInfo()[email] || {};
+  const owner = isOwnerOfApp();
+  const nameOf = (it) => it.id === ROOT_ID ? 'Everything in SENTRA' : it.name;
+  const iconOf = (it) => it.id === ROOT_ID ? `<span class="cic">${ico('checks')}</span>` : it.mimeType === FOLDER ? catIcon(it.name).html : `<span class="ic">${fileIcon(it)}</span>`;
+  const status = owner && !allowedList().includes(email) ? '<span class="acc warn">Not allowed to sign in yet</span>'
+    : info.invited ? '<span class="acc">Invited</span>' : '<span class="acc">Friend</span>';
+  const mine = items === null || items === undefined ? '<div class="spinner"></div>'
+    : items.length ? `<div class="list">${items.map(it => `<div class="file frow">${iconOf(it)}<div class="meta"><div class="t">${esc(nameOf(it))}</div><div class="s"><button class="acc ${it.level} lvlbtn" data-lvl="${it.id}">${LEVELS[it.level].label} ${ico('down')}</button></div></div><button class="txtbtn danger" data-stopit="${it.id}">Stop</button></div>`).join('')}</div>`
+    : `<div class="empty small">You aren't sharing anything with them.</div>`;
+  $('#app').innerHTML = `<div class="screen">
+    <div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>Friend</h2></div>
+    <div class="content">
+      <div class="account"><span class="av">${esc(email[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(email)}</div><div class="em">${status}</div></div></div>
+      ${owner && !allowedList().includes(email) ? `<button class="opt" data-act="allowfriend" style="margin-top:10px;background:var(--card)"><span class="oi">${ico('lock')}</span>Allow them to sign in to SENTRA<span class="v">1 step</span></button>` : ''}
+      <div class="headrow" style="margin-top:22px"><h3>You share with them</h3></div>
+      ${mine}
+      <div class="sharebtns">
+        <button class="chip" data-sharepick="docs">${ico('doc')}Documents</button>
+        <button class="chip" data-sharepick="cats">${ico('folder')}Categories</button>
+        <button class="chip" data-sharepick="everything">${ico('checks')}Everything</button></div>
+      <div class="headrow" style="margin-top:22px"><h3>They share with you</h3></div>
+      ${theirs.length ? `<div class="list">${theirs.map(f => f.mimeType === FOLDER
+        ? `<div class="file secrow" data-shared-open="${f.id}">${catIcon(f.name).html}<div class="meta"><div class="t">${esc(f.name === 'SENTRA' ? 'Everything' : f.name)}</div><div class="s"><span class="acc ${accessOf(f)}">${LEVELS[accessOf(f)].label}</span></div></div><span class="chev">${ico('right')}</span></div>`
+        : fileRow({ ...f, _sec: 'shared' })).join('')}</div>` : '<div class="empty small">Nothing yet. When they share with you, it appears here.</div>'}
+      <div class="group" style="margin-top:24px">
+        <button class="opt" data-act="reinvite"><span class="oi">${ico('send')}</span>Send the app link again</button>
+        ${items && items.length ? `<button class="opt danger" data-act="stopallfriend"><span class="oi">${ico('x')}</span>Stop sharing everything</button>` : ''}
+        <button class="opt danger" data-act="removefriend"><span class="oi">${ico('trash')}</span>Remove friend</button></div>
+    </div>${bottomNav('shared')}</div>`;
+}
+async function friendAction(act, el) {
+  const email = S.route.email; const items = (S.friendItems || {})[email] || [];
+  if (act === 'allowfriend') return allowHelper(email, () => render());
+  if (act === 'reinvite') { sendInvite(email); setFriendInfo(email, { invited: Date.now() }); return; }
+  if (act === 'stopallfriend' || act === 'removefriend') {
+    const remove = act === 'removefriend';
+    if (!await confirmBox(remove ? 'Remove this friend?' : 'Stop sharing everything?', `${email} will lose access to everything you shared with them${remove ? ' and leave your Friends list' : ''}. Copies they already downloaded can't be taken back. What they share with you isn't affected.`, remove ? 'Remove' : 'Stop sharing')) return;
+    if (items.length) { const step = progressSheet('Stopping…', items.length); for (const [i, it] of items.entries()) { await stopSharing(it, email).catch(() => {}); step(i + 1); } closeSheet(); }
+    if (remove) { removeFriend(email); toast('Friend removed'); return go({ name: 'shared', tab: 'people' }); }
+    toast('Stopped sharing ✓'); return loadFriend(email);
+  }
+}
+
 function allowHelper(email, after) {
   const bd = sheet(`<h3>One more step: allow ${esc(email)}</h3>
     <p class="note">SENTRA is in Google's testing mode, so only people on its list can sign in. Add them once (about 30 seconds):</p>
@@ -1816,42 +1968,6 @@ function allowHelper(email, after) {
     (a) => { if (a === 'done') { markAllowed(email); closeSheet(); toast('They can now sign in to SENTRA ✓'); render(); if (after) after(); } });
   bd.addEventListener('click', (e) => { const c = e.target.closest('[data-copy]'); if (c) copyText(c.dataset.copy); });
 }
-async function personSheet(email) {
-  const bd = sheet(`<h3>${esc(email)}</h3><div class="spinner"></div>`);
-  let items;
-  try { items = await sharedWith(email); } catch (e) { closeSheet(); return handleErr(e); }
-  if (!document.body.contains(bd)) return;
-  const nameOf = (it) => it.id === ROOT_ID ? 'Everything in SENTRA' : it.name;
-  const iconOf = (it) => it.id === ROOT_ID ? ico('folder') : it.mimeType === FOLDER ? catIcon(it.name).html : fileIcon(it);
-  const owner = isOwnerOfApp();
-  const html = `<h3>${esc(email)}</h3>
-    ${owner ? (allowedList().includes(email) ? '<p class="sub">✓ Allowed to sign in to SENTRA</p>' : `<button class="opt" data-a="allow"><span class="oi">${ico('lock')}</span>Allow them to sign in to SENTRA<span class="v">1 step</span></button>`) : ''}
-    <div class="label" style="margin:12px 6px 8px">Shared with them</div>
-    ${items.length ? items.map(it => `<div class="drow pitem"><span class="pic">${iconOf(it)}</span><div class="dv"><b>${esc(nameOf(it))}</b><small>${LEVELS[it.level].label}</small></div><button class="txtbtn danger" data-stop="${it.id}">Stop</button></div>`).join('')
-      : '<p class="note">Nothing is shared with this person right now.</p>'}
-    <div class="row" style="margin-top:14px"><button data-a="close">Close</button><button class="primary" data-a="more">Share more</button></div>
-    ${items.length ? `<button class="opt danger" data-a="stopall" style="margin-top:8px"><span class="oi">${ico('x')}</span>Stop sharing everything with them</button>` : ''}`;
-  bd.querySelector('.sheet').innerHTML = '<div class="grab"></div>' + html;
-  bd.onclick = null;
-  bd.addEventListener('click', async (e) => {
-    const st = e.target.closest('[data-stop]');
-    if (st) {
-      const it = items.find(x => x.id === st.dataset.stop); st.disabled = true; st.textContent = '…';
-      try { await stopSharing(it, email); toast('Stopped sharing ✓'); personSheet(email); } catch (er) { handleErr(er); }
-      return;
-    }
-    const a = e.target.closest('[data-a]'); if (!a) return;
-    if (a.dataset.a === 'allow') return allowHelper(email);
-    if (a.dataset.a === 'more') return shareSheet({ email });
-    if (a.dataset.a === 'stopall') {
-      if (!await confirmBox('Stop sharing everything?', `${email} will lose access to everything you shared with them. Copies they already downloaded can't be taken back.`, 'Stop sharing')) return;
-      const step = progressSheet('Stopping…', items.length);
-      for (const [i, it] of items.entries()) { await stopSharing(it, email).catch(() => {}); step(i + 1); }
-      closeSheet(); toast('Stopped sharing ✓'); render();
-    }
-  });
-}
-
 /* --- invite a friend to use SENTRA for their own documents (nothing of yours is shared) --- */
 function inviteText(email) {
   return `Hi! I use SENTRA to keep important documents organised in my own Google Drive. You can use it too: your documents stay in your own Drive, private to you.
@@ -1867,24 +1983,6 @@ async function sendInvite(email) {
   if (navigator.share) { try { await navigator.share({ title: 'SENTRA', text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   copyText(text); toast('Invite copied. Paste it in WhatsApp or a message.', 3500);
 }
-function inviteSheet() {
-  const bd = sheet(`<h3>Invite a friend to SENTRA</h3>
-    <p class="note">They get their own SENTRA with their own documents in their own Google Drive. <b>Nothing of yours is shared.</b></p>
-    <div class="field"><label>Their Gmail address</label><input id="invmail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="name@gmail.com"></div>
-    ${isOwnerOfApp() ? '' : '<p class="note">Only the person who set up SENTRA can allow new people to sign in. After sending the invite, ask them to allow this email.</p>'}
-    <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="next">Next</button></div>`,
-    (a) => {
-      if (a !== 'next') return;
-      const email = $('#invmail', bd).value.trim().toLowerCase();
-      if (!validEmail(email)) return toast('Type a valid email address');
-      closeSheet();
-      const send = () => sheet(`<h3>Send the invite</h3><p class="note">This opens your share menu (WhatsApp, Messages, Mail…) with the link and short instructions for ${esc(email)}.</p>
-        <div class="row"><button data-a="close">Done</button><button class="primary" data-a="send">Send invite</button></div>`, (b) => { if (b === 'send') sendInvite(email); });
-      if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email, send); else send();
-    });
-  setTimeout(() => { const i = $('#invmail', bd); i && i.focus(); }, 60);
-}
-
 /* --- Shared screen --------------------------------------------------------------------------- */
 function renderShared() {
   const tab = S.route.tab || 'withme';
@@ -1902,17 +2000,16 @@ function renderShared() {
           : fileRow({ ...f, _sec: 'shared' })).join('')}</div>`).join('');
     }
   } else {
-    const list = people();
-    body = `<button class="bigbtn wide" data-act="sharenew">${ico('plus')} Share with someone</button>
-      <button class="bigbtn wide secondary" data-act="invite" style="margin-top:10px">${ico('send')} Invite a friend to use SENTRA</button>
-      ${list.length ? `<div class="list" style="margin-top:14px">${list.map(e => `<div class="file secrow" data-person="${esc(e)}"><span class="av sm">${esc(e[0].toUpperCase())}</span><div class="meta"><div class="t">${esc(e)}</div><div class="s">${isOwnerOfApp() && !allowedList().includes(e) ? '<span class="acc warn">Not allowed to sign in yet</span>' : 'Tap to see or change access'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}</div>`
-        : '<div class="empty">You haven\'t shared anything yet.</div>'}
-      <p class="note">People need their own Google account. They open ${esc(CFG.appUrl)} , add it to their home screen and connect their Google account.</p>`;
+    const list = people(), info = friendInfo(), owner = isOwnerOfApp();
+    body = `<button class="bigbtn wide" data-act="addfriend">${ico('plus')} Add a friend</button>
+      ${list.length ? `<div class="list" style="margin-top:14px">${list.map(e => `<div class="file secrow" data-person="${esc(e)}"><span class="av sm">${esc(e[0].toUpperCase())}</span><div class="meta"><div class="t">${esc(e)}</div><div class="s">${owner && !allowedList().includes(e) ? '<span class="acc warn">Not allowed to sign in yet</span>' : (info[e] || {}).invited ? '<span class="acc">Invited</span>' : 'Tap to see what you share'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}</div>`
+        : '<div class="empty">No friends yet.<br><small>Add a friend first, then choose what to share — nothing, some documents, some categories or everything.</small></div>'}
+      <p class="note">Friends use their own Google account and get their own SENTRA. They only see what you share with them.</p>`;
   }
   $('#app').innerHTML = `<div class="screen">
     <div class="topbar"><h2 style="font-size:24px">Shared</h2><button class="iconbtn" data-act="sharedrefresh" aria-label="Refresh">${ico('refresh')}</button></div>
     <div class="content">${updateBanner()}${signInBanner()}
-      <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}People</button></div>
+      <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}Friends</button></div>
       <div style="height:14px"></div>${body}</div>${bottomNav('shared')}</div>`;
 }
 
@@ -1929,6 +2026,7 @@ async function bulkAction(kind) {
   const n = files.length, docs = `${n} document${n > 1 ? 's' : ''}`;
   const finish = async (msg) => { S.sel = null; await saveListing(); closeSheet(); if (msg) toast(msg); render(); };
   try {
+    if (kind === 'share') return shareSheet({ items: files });
     if (kind === 'send') {
       const step = progressSheet(`Preparing ${docs}…`, n); const blobs = [];
       for (const [i, f] of files.entries()) { const b = await download(f); blobs.push(new File([b], f.name, { type: b.type || f.mimeType || 'application/octet-stream' })); step(i + 1); }
