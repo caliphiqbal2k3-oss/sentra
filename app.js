@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.11.0';
+const VERSION = '1.11.1';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -637,16 +637,17 @@ function codeSettings(forceNew = false) {
     setTimeout(() => { const i = $('#c1', bd); if (i) i.focus(); }, 250);
     return;
   }
-  sheet(`<h3>Secret code</h3><p class="sub">On. ${isTrusted() ? 'This is your trusted device.' : 'This device asks for the code.'}</p>
+  sheet(`<h3>Secret code</h3><p class="sub">On. ${isTrusted() ? 'This is your trusted device, so you can change the code here without the old one.' : 'This device asks for the code.'}</p>
     <button class="opt" data-a="change"><span class="oi">${ico('edit')}</span>Change secret code</button>
     ${isTrusted() ? `<button class="opt" data-a="untrust"><span class="oi">${ico('phone')}</span>Stop trusting this device</button>` : `<button class="opt" data-a="trust"><span class="oi">${ico('phone')}</span>Make this my trusted device</button>`}
     <button class="opt danger" data-a="off"><span class="oi">${ico('trash')}</span>Turn off secret code</button>`, (a) => {
-    if (a === 'change') return askCodeSheet('Current secret code', 'Type your current code first.', () => codeSettings(true));
+    if (a === 'change') return isTrusted() ? codeSettings(true) : askCodeSheet('Current secret code', 'Type your current code first.', () => codeSettings(true));
     if (a === 'trust') return askCodeSheet('Trust this device?', 'Type your secret code. After this, this device only needs your PIN.', () => { localStorage.setItem(LS.trusted, '1'); closeSheet(); toast('This is now your trusted device'); render(); });
     if (a === 'untrust') { localStorage.removeItem(LS.trusted); sessionStorage.setItem(SS.codeOk, '1'); closeSheet(); toast('This device will ask for the code next time'); return render(); }
-    if (a === 'off') return askCodeSheet('Turn off secret code?', 'Type your secret code. All your devices will then only need the PIN.', async () => {
-      try { await removeCode(); closeSheet(); toast('Secret code is off'); render(); } catch (e) { closeSheet(); handleErr(e); }
-    }, 'Turn off');
+    const turnOff = async () => { try { await removeCode(); closeSheet(); toast('Secret code is off'); render(); } catch (e) { closeSheet(); handleErr(e); } };
+    if (a === 'off') return isTrusted()
+      ? sheet(`<h3>Turn off secret code?</h3><p class="note">All your devices will then only need the PIN.</p><div class="row"><button data-a="close">Cancel</button><button class="danger" data-a="yes">Turn off</button></div>`, (x) => { if (x === 'yes') turnOff(); })
+      : askCodeSheet('Turn off secret code?', 'Type your secret code. All your devices will then only need the PIN.', turnOff, 'Turn off');
   });
 }
 /* ------------------------------------------------------------------ Face ID (passkey + PRF: Face ID releases a secret that unlocks the PIN key) */
