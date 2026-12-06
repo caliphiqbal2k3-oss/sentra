@@ -485,3 +485,14 @@ body.has-ib .topbar{padding-top:calc(var(--safe-t) + 110px)}
 .opt.sub{font-size:15px}
 .opt.sub .oi{color:#c98a12}
 .opt.here{opacity:.55}
+/* secret code screen */
+.lock.gate{justify-content:center;gap:clamp(24px,6vh,56px)}
+.lock .gsub{margin:8px 0 0;color:var(--muted);font-size:14.5px;line-height:20px;max-width:300px}
+#gform{display:flex;flex-direction:column;align-items:center;width:min(320px,82vw);margin-top:18px}
+#gform input{width:100%;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;font-size:17px;color:var(--text);text-align:center;outline:0;box-shadow:0 5px 14px rgba(40,120,240,.08)}
+#gform input:focus{border-color:#2878F0}
+.gbtn{width:min(320px,82vw);padding:14px;border-radius:16px;font-size:16px;font-weight:650;margin-top:8px}
+.gbtn.primary{background:#2878F0;color:#fff}
+.gbtn.primary:disabled{opacity:.6}
+.gbtn.ghost{color:#2878F0;background:none}
+.lock .auth .spinner{margin-top:18px}

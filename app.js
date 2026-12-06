@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -22,10 +22,10 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 const LS = {
-  pin: 'sentra.pin', fails: 'sentra.fails', lockUntil: 'sentra.lockUntil', lockAfter: 'sentra.lockAfter',
+  pin: 'sentra.pin', fails: 'sentra.fails', lockUntil: 'sentra.lockUntil', lockAfter: 'sentra.lockAfter', code: 'sentra.code', trusted: 'sentra.trusted', codeNone: 'sentra.codeNone', codeFails: 'sentra.codeFails', codeUntil: 'sentra.codeUntil',
   user: 'sentra.user', consented: 'sentra.consented', homeView: 'sentra.homeView', innerView: 'sentra.innerView', theme: 'sentra.theme', sort: 'sentra.sort', quota: 'sentra.quota', faceid: 'sentra.faceid', root: 'sentra.root', people: 'sentra.people', allowed: 'sentra.allowed',
 };
-const SS = { redirecting: 'sentra.redirecting', reopen: 'sentra.reopen', token: 'sentra.token', key: 'sentra.key', unlockedAt: 'sentra.unlockedAt', state: 'sentra.state', hiddenAt: 'sentra.hiddenAt', route: 'sentra.route' };
+const SS = { redirecting: 'sentra.redirecting', reopen: 'sentra.reopen', token: 'sentra.token', key: 'sentra.key', unlockedAt: 'sentra.unlockedAt', state: 'sentra.state', hiddenAt: 'sentra.hiddenAt', route: 'sentra.route', codeOk: 'sentra.codeOk' };
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, el = document) => el.querySelector(s);
@@ -330,9 +330,14 @@ async function refreshAll(silent = false) {
   S.loading = true; render();
   try {
     await ensureRoot();
+    try {
+      const rp = await (await gfetch(`${API}/files/${ROOT_ID}?fields=properties,appProperties`)).json();
+      S.rootViewOnly = (rp.properties || {}).sentraViewOnly === '1';
+      await syncCode(rp.appProperties || {});
+    } catch (e) { if (e instanceof AuthError) throw e; S.codeCheckFailed = true; }
+    if (gateState()) render();
     const children = await listChildren(ROOT_ID);
     S.sections = children.filter(c => c.mimeType === FOLDER).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1' }));
-    try { S.rootViewOnly = ((await (await gfetch(`${API}/files/${ROOT_ID}?fields=properties`)).json()).properties || {}).sentraViewOnly === '1'; } catch {}
     const loose = children.filter(c => c.mimeType !== FOLDER);
     const files = {}, folders = [];
     // categories can hold folders, and folders can hold folders (up to 4 levels)
@@ -516,6 +521,134 @@ async function unlockWith(raw) {
   sessionStorage.setItem(SS.unlockedAt, Date.now());
   localStorage.removeItem(LS.fails); localStorage.removeItem(LS.lockUntil);
 }
+/* ------------------------------------------------------------------ secret code (second lock for other devices and for Forgot PIN) */
+const normCode = (c) => String(c || '').trim().toLowerCase().replace(/\s+/g, '');
+async function codeHash(code, salt) {
+  const k = await crypto.subtle.importKey('raw', enc.encode('sentra-code:' + normCode(code)), 'PBKDF2', false, ['deriveBits']);
+  return b64(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: 400000 }, k, 256));
+}
+const codeState = () => { try { return JSON.parse(localStorage.getItem(LS.code) || 'null'); } catch { return null; } };
+const isTrusted = () => localStorage.getItem(LS.trusted) === '1';
+async function codeMatches(code) { const c = codeState(); return !!c && await codeHash(code, c.salt) === c.hash; }
+// keep this phone and Google Drive in step, so every device knows the code
+async function syncCode(ap) {
+  S.codeChecked = true;
+  const local = codeState();
+  if (ap.sentraCodeHash) {
+    localStorage.removeItem(LS.codeNone);
+    if (local && local.pending && local.at > Number(ap.sentraCodeAt || 0)) return pushCode(local).catch(() => {});
+    if (!local || local.hash !== ap.sentraCodeHash) localStorage.setItem(LS.code, JSON.stringify({ salt: ap.sentraCodeSalt, hash: ap.sentraCodeHash, at: Number(ap.sentraCodeAt || 0) }));
+  } else if (local && local.pending) { return pushCode(local).catch(() => {}); }
+  else {
+    if (local && !local.pending) localStorage.removeItem(LS.code); // turned off on another device
+    localStorage.setItem(LS.codeNone, '1');
+  }
+}
+async function pushCode(c) {
+  const appProperties = c ? { sentraCodeSalt: c.salt, sentraCodeHash: c.hash, sentraCodeAt: String(c.at) } : { sentraCodeSalt: null, sentraCodeHash: null, sentraCodeAt: null };
+  await driveJSON(`${API}/files/${ROOT_ID}?fields=id`, 'PATCH', { appProperties });
+  if (c) localStorage.setItem(LS.code, JSON.stringify({ salt: c.salt, hash: c.hash, at: c.at }));
+}
+async function setCode(code) {
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const c = { salt, hash: await codeHash(code, salt), at: Date.now(), pending: true };
+  localStorage.setItem(LS.code, JSON.stringify(c)); localStorage.removeItem(LS.codeNone);
+  localStorage.setItem(LS.trusted, '1');
+  if (ROOT_ID && token() && navigator.onLine) await pushCode(c);
+}
+async function removeCode() {
+  if (!ROOT_ID || !token() || !navigator.onLine) throw new Error('Connect to the internet and Google first, so your other devices stop asking too.');
+  await pushCode(null);
+  localStorage.removeItem(LS.code); localStorage.setItem(LS.codeNone, '1');
+}
+// does this device need the code before showing anything?
+function gateState() {
+  if (isTrusted() || sessionStorage.getItem(SS.codeOk)) return '';
+  if (codeState()) return 'code';
+  if (S.codeChecked || localStorage.getItem(LS.codeNone)) return '';
+  const hasData = S.sections.length || S.offlineIds.size;
+  if (!hasData) return '';
+  if (!navigator.onLine || S.codeCheckFailed) return 'online';
+  return token() ? 'checking' : 'connect';
+}
+function renderGate(state) {
+  lastAppHtml = '';
+  const app = $('#app');
+  const until = Number(localStorage.getItem(LS.codeUntil) || 0), waiting = until > Date.now();
+  const wrap = (inner) => `<div class="lockwrap">${LOCK_BG}<div class="lock gate">
+      <div class="brand"><img class="emblem" src="icons/emblem.png?v=${VERSION}" alt="SENTRA"><div class="wm">SENTRA</div></div>
+      <div class="auth">${inner}</div></div></div>`;
+  if (state === 'checking') { app.innerHTML = wrap(`<h1 class="prompt">Checking this device…</h1><div class="spinner"></div>`); return; }
+  if (state === 'connect') { app.innerHTML = wrap(`<h1 class="prompt">Sign in to Google</h1><p class="gsub">SENTRA needs to check this device once before it opens.</p><button class="gbtn primary" data-g="connect">Continue with Google</button><button class="gbtn ghost" data-g="lock">Lock</button>`); return; }
+  if (state === 'online') { app.innerHTML = wrap(`<h1 class="prompt">Connect to the internet</h1><p class="gsub">SENTRA needs to check this device once before it opens.</p><button class="gbtn ghost" data-g="lock">Lock</button>`); return; }
+  app.innerHTML = wrap(`<span class="lockbadge">${ico('key')}</span>
+    <h1 class="prompt">Enter your secret code</h1>
+    <p class="gsub">This device isn’t your trusted phone, so SENTRA needs your secret code too.</p>
+    <form id="gform" autocomplete="off"><input id="gcode" type="password" placeholder="Secret code" autocapitalize="off" autocorrect="off" spellcheck="false" ${waiting ? 'disabled' : ''}>
+    <div class="err" id="gerr">${waiting ? `Too many wrong tries. Wait ${Math.ceil((until - Date.now()) / 1000)}s` : ''}</div>
+    <button class="gbtn primary" type="submit" ${waiting ? 'disabled' : ''}>Unlock</button></form>
+    <button class="gbtn ghost" data-g="lock">Lock</button>`);
+  if (waiting) setTimeout(() => { if (gateState() === 'code') renderGate('code'); }, Math.min(until - Date.now() + 50, 1000));
+  const inp = $('#gcode'); if (inp && !waiting) setTimeout(() => inp.focus(), 100);
+  $('#gform').onsubmit = async (e) => {
+    e.preventDefault();
+    const v = inp.value; if (!v) return;
+    const btn = $('#gform button'); btn.disabled = true; btn.textContent = 'Checking…';
+    if (await codeMatches(v)) { sessionStorage.setItem(SS.codeOk, '1'); localStorage.removeItem(LS.codeFails); localStorage.removeItem(LS.codeUntil); return render(); }
+    const fails = Number(localStorage.getItem(LS.codeFails) || 0) + 1; localStorage.setItem(LS.codeFails, fails);
+    if (fails >= 5) localStorage.setItem(LS.codeUntil, Date.now() + 30000 * Math.pow(2, fails - 5));
+    renderGate('code'); const er = $('#gerr'); if (er && fails < 5) er.textContent = `Wrong code (${5 - fails} tries left before a wait)`;
+  };
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-g="lock"]')) lockNow(); if (e.target.closest('[data-g="connect"]')) signIn(); });
+function askCodeSheet(title, sub, onOk, okLabel = 'Continue') {
+  const bd = sheet(`<h3>${esc(title)}</h3><p class="sub">${sub}</p>
+    <div class="field"><input id="cc" type="password" placeholder="Secret code" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div class="err" id="ccerr" style="margin:0 6px 8px"></div>
+    <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="ok">${esc(okLabel)}</button></div>`, async (a, b) => {
+    if (a !== 'ok' || b.disabled) return;
+    const v = $('#cc', bd).value; if (!v) return;
+    b.disabled = true; b.textContent = 'Checking…';
+    if (await codeMatches(v)) return onOk(v);
+    b.disabled = false; b.textContent = okLabel; $('#ccerr', bd).textContent = 'That code is not right';
+  });
+  setTimeout(() => { const i = $('#cc', bd); if (i) i.focus(); }, 250);
+}
+function codeSettings(forceNew = false) {
+  const on = !!codeState() && !forceNew;
+  if (!on) {
+    const bd = sheet(`<h3>Secret code</h3>
+      ${forceNew ? '<p class="note">Type your new secret code.</p>' : `<p class="note">A second lock. <b>This device</b> becomes your trusted device and only needs your PIN. Every other device (like a laptop) needs your PIN <b>and</b> this code, and <b>Forgot PIN</b> only works with it.</p>
+      <p class="note">Pick something only you know, at least 6 characters. Capital letters and spaces don’t matter. If you forget it, it can’t be recovered.</p>`}
+      <div class="field"><input id="c1" type="password" placeholder="Secret code" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>
+      <div class="field"><input id="c2" type="password" placeholder="Type it again" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>
+      <div class="err" id="cerr" style="margin:0 6px 8px"></div>
+      <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="ok">${forceNew ? 'Save' : 'Turn on'}</button></div>`, async (a, b) => {
+      if (a !== 'ok' || b.disabled) return;
+      const c1 = $('#c1', bd).value, c2 = $('#c2', bd).value, er = $('#cerr', bd);
+      if (normCode(c1).length < 6) return er.textContent = 'Use at least 6 characters';
+      if (/^(.)\1+$/.test(normCode(c1)) || ['123456', '1234567', '12345678', 'abcdef', 'qwerty', 'password'].includes(normCode(c1))) return er.textContent = 'That is too easy to guess';
+      if (normCode(c1) !== normCode(c2)) return er.textContent = 'The two codes are not the same';
+      if (!token() || !ROOT_ID) return er.textContent = 'Connect to Google first, so your other devices learn the code';
+      b.disabled = true; b.textContent = 'Saving…';
+      try { await setCode(c1); closeSheet(); toast(forceNew ? 'Secret code changed ✓' : 'Secret code is on ✓'); render(); }
+      catch (e) { b.disabled = false; b.textContent = forceNew ? 'Save' : 'Turn on'; handleErr(e); }
+    });
+    setTimeout(() => { const i = $('#c1', bd); if (i) i.focus(); }, 250);
+    return;
+  }
+  sheet(`<h3>Secret code</h3><p class="sub">On. ${isTrusted() ? 'This is your trusted device.' : 'This device asks for the code.'}</p>
+    <button class="opt" data-a="change"><span class="oi">${ico('edit')}</span>Change secret code</button>
+    ${isTrusted() ? `<button class="opt" data-a="untrust"><span class="oi">${ico('phone')}</span>Stop trusting this device</button>` : `<button class="opt" data-a="trust"><span class="oi">${ico('phone')}</span>Make this my trusted device</button>`}
+    <button class="opt danger" data-a="off"><span class="oi">${ico('trash')}</span>Turn off secret code</button>`, (a) => {
+    if (a === 'change') return askCodeSheet('Current secret code', 'Type your current code first.', () => codeSettings(true));
+    if (a === 'trust') return askCodeSheet('Trust this device?', 'Type your secret code. After this, this device only needs your PIN.', () => { localStorage.setItem(LS.trusted, '1'); closeSheet(); toast('This is now your trusted device'); render(); });
+    if (a === 'untrust') { localStorage.removeItem(LS.trusted); sessionStorage.setItem(SS.codeOk, '1'); closeSheet(); toast('This device will ask for the code next time'); return render(); }
+    if (a === 'off') return askCodeSheet('Turn off secret code?', 'Type your secret code. All your devices will then only need the PIN.', async () => {
+      try { await removeCode(); closeSheet(); toast('Secret code is off'); render(); } catch (e) { closeSheet(); handleErr(e); }
+    }, 'Turn off');
+  });
+}
 /* ------------------------------------------------------------------ Face ID (passkey + PRF: Face ID releases a secret that unlocks the PIN key) */
 const faceState = () => { try { return JSON.parse(localStorage.getItem(LS.faceid) || 'null'); } catch { return null; } };
 const faceSupported = () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
@@ -571,7 +704,7 @@ async function unlockWithFace() {
   await unlockWith(raw); return true;
 }
 function lockNow() {
-  AES = null; THUMBS.forEach(u => URL.revokeObjectURL(u)); THUMBS.clear(); thumbQueue = []; sessionStorage.removeItem(SS.key); sessionStorage.removeItem(SS.unlockedAt);
+  AES = null; THUMBS.forEach(u => URL.revokeObjectURL(u)); THUMBS.clear(); thumbQueue = []; sessionStorage.removeItem(SS.key); sessionStorage.removeItem(SS.unlockedAt); sessionStorage.removeItem(SS.codeOk);
   closeSheet(); closeViewer(); S.route = { name: 'home' }; window.scrollTo(0, 0); renderLock();
 }
 async function resumeFromSession() {
@@ -691,6 +824,10 @@ function renderLock() {
   function shake() { setTimeout(() => { const d = $('#dots'); d && d.classList.add('shake'); }, 0); }
 }
 async function forgotPin() {
+  if (codeState()) return askCodeSheet('Forgot your PIN?', 'Type your secret code to reset SENTRA on this device.', () => forgotPinSheet(true));
+  forgotPinSheet(false);
+}
+async function forgotPinSheet(codeOk) {
   const waiting = (await idbKeys('queue').catch(() => [])).length;
   sheet(`
     <h3>Forgot your PIN?</h3>
@@ -698,11 +835,12 @@ async function forgotPin() {
     ${waiting ? `<div class="banner pending"><span class="grow"><b>⚠️ ${waiting} document${waiting > 1 ? 's are' : ' is'} still waiting to upload</b><br><small>${waiting > 1 ? 'They are' : 'It is'} only on this phone and will be lost if you reset. If you can, remember your PIN and upload ${waiting > 1 ? 'them' : 'it'} first.</small></span></div>` : ''}
     <p class="note">After the reset you will create a new PIN and <b>sign in to Google again</b> to see your documents.</p>
     <div class="row"><button data-a="close">Cancel</button><button class="danger" data-a="reset">${waiting ? 'Reset anyway' : 'Reset this phone'}</button></div>`,
-    async (a) => { if (a === 'reset') { await resetDevice(); location.reload(); } closeSheet(); });
+    async (a) => { if (a === 'reset') { await resetDevice(codeOk); location.reload(); } closeSheet(); });
 }
-async function resetDevice() {
+async function resetDevice(keepCode = false) {
   for (const st of ['files', 'meta', 'queue']) await idbClear(st).catch(() => {});
-  Object.values(LS).forEach(k => localStorage.removeItem(k));
+  const keep = keepCode ? [LS.code, LS.trusted] : [];
+  Object.values(LS).filter(k => !keep.includes(k)).forEach(k => localStorage.removeItem(k));
   Object.values(SS).forEach(k => sessionStorage.removeItem(k));
 }
 
@@ -764,6 +902,7 @@ document.addEventListener('pointerup', pointerUp, true);
 document.addEventListener('pointercancel', pointerUp, true);
 function render() {
   if (!AES) return;
+  const gate = gateState(); if (gate) { closeViewer(); closeSheet(); return renderGate(gate); }
   if (pointerDown) { renderQueued = true; return; }
   const r = S.route;
   const y = window.scrollY;
@@ -996,7 +1135,7 @@ function renderSettings() {
       <div class="themeseg">${[['system', 'phone', 'System'], ['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, ic, l]) =>
         `<button class="${theme === k ? 'on' : ''}" data-settheme="${k}">${ico(ic)}${l}</button>`).join('')}</div>
       <div class="label">Security</div>
-      <div class="group">${faceSupported() ? opt('faceid', 'faceid', 'Face ID unlock', faceState() ? 'On' : 'Off') : ''}${opt('changepin', 'hash', 'Change PIN')}${opt('lockafter', 'clock', 'Lock when I leave', laLabel)}${opt('locknow', 'lock', 'Lock now')}</div>
+      <div class="group">${faceSupported() ? opt('faceid', 'faceid', 'Face ID unlock', faceState() ? 'On' : 'Off') : ''}${opt('changepin', 'hash', 'Change PIN')}${opt('secretcode', 'key', 'Secret code', codeState() ? (isTrusted() ? 'On · trusted device' : 'On') : 'Off')}${opt('lockafter', 'clock', 'Lock when I leave', laLabel)}${opt('locknow', 'lock', 'Lock now')}</div>
       <div class="label">Offline</div>
       <div class="group">${opt('alloffline', 'download', 'Save all on this phone', S.offlineIds.size + ' saved')}${opt('clearoffline', 'trash', 'Remove offline copies')}</div>
       <div class="label">Sharing</div>
@@ -1320,6 +1459,7 @@ document.addEventListener('click', async (e) => {
     }
     if (act === 'locknow') return lockNow();
     if (act === 'changepin') return changePin();
+    if (act === 'secretcode') return codeSettings();
     if (act === 'faceid') {
       if (!faceState()) return enableFaceId();
       if (await confirmBox('Turn off Face ID?', 'You will unlock SENTRA with your PIN only.', 'Turn off')) disableFaceId();
@@ -2498,7 +2638,7 @@ async function start() {
   await loadListing();
   render();
   const reopen = sessionStorage.getItem(SS.reopen); sessionStorage.removeItem(SS.reopen);
-  if (reopen) { const f = findFile(reopen); if (f) openFile(f); }
+  if (reopen && !gateState()) { const f = findFile(reopen); if (f) openFile(f); }
   checkUpdate();
   if (token()) { await refreshAll(true); flushQueue(); }
   else silentReconnect();
