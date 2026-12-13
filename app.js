@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -872,10 +872,10 @@ function ask(title, { value = '', placeholder = '', ok = 'Save', sub = '' } = {}
     bd.addEventListener('click', e => { if (e.target === bd || e.target.closest('[data-a=close]')) res(null); });
   });
 }
-function confirmBox(title, text, okLabel = 'Delete') {
+function confirmBox(title, text, okLabel = 'Delete', cls = 'danger') {
   return new Promise(res => {
     const bd = sheet(`<h3>${esc(title)}</h3><p class="note">${esc(text)}</p>
-      <div class="row"><button data-a="close">Cancel</button><button class="danger" data-a="ok">${esc(okLabel)}</button></div>`,
+      <div class="row"><button data-a="close">Cancel</button><button class="${cls}" data-a="ok">${esc(okLabel)}</button></div>`,
       (a) => { if (a === 'ok') { closeSheet(); res(true); } });
     bd.addEventListener('click', e => { if (e.target === bd || e.target.closest('[data-a=close]')) res(false); });
   });
@@ -1047,10 +1047,11 @@ function expiryOf(f) {
   const r = rows.find(x => x.key === 'expiry') || rows.find(x => /expir|valid until|valid till|expiry|تاريخ الانتهاء/i.test(x.label || ''));
   const d = r && parseDate(r.value); return d;
 }
+function warnDays(f) { const t = readProps(f).type; return t === 'passport' ? 270 : ['emirates_id', 'visa', 'licence', 'cnic'].includes(t) ? 90 : 60; }
 function expiring() {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   return allFiles().map(f => { const d = expiryOf(f); return d ? { f, d, days: Math.round((d - today) / 864e5) } : null; })
-    .filter(x => x && x.days <= 90 && x.days >= -180).sort((a, b) => a.days - b.days);
+    .filter(x => x && x.days <= warnDays(x.f)).sort((a, b) => a.days - b.days);
 }
 const leftText = (n) => n < 0 ? `Expired ${-n === 1 ? 'yesterday' : -n < 60 ? -n + ' days ago' : Math.round(-n / 30) + ' months ago'}` : n === 0 ? 'Expires today' : n < 60 ? `${n} day${n === 1 ? '' : 's'} left` : `${Math.round(n / 30)} months left`;
 function expiryCard(exp) {
@@ -1060,8 +1061,8 @@ function expiryCard(exp) {
     <div class="lab">${ico('clock')}Expiring soon</div>
     <div class="bigt"><span class="gold-txt" data-count="${exp.length}">${exp.length}</span> document${exp.length === 1 ? '' : 's'}</div>
     <div class="msub">Renew ${exp.length === 1 ? 'it' : 'them'} before the date${exp.length === 1 ? '' : 's'} below.</div>
-    <div class="exp">${top.map(e => `<button data-open="${e.f.id}"><div class="r"><b>${esc(e.f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</b><em class="${e.days < 0 ? 'late' : e.days > 60 ? 'calm' : ''}">${leftText(e.days)}</em></div>
-      <div class="rail"><i style="width:${Math.max(4, Math.min(100, (e.days / 90) * 100)).toFixed(0)}%"></i></div></button>`).join('')}</div></div>`;
+    <div class="exp">${top.map(e => `<button data-open="${e.f.id}"><div class="r"><b>${esc(e.f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</b><em class="${e.days < 0 || (readProps(e.f).type === 'passport' && e.days < 183) ? 'late' : e.days > 60 ? 'calm' : ''}">${leftText(e.days)}</em></div>
+      <div class="rail"><i style="width:${Math.max(4, Math.min(100, (e.days / warnDays(e.f)) * 100)).toFixed(0)}%"></i></div>${readProps(e.f).type === 'passport' && e.days >= 0 && e.days < 183 ? '<div class="xnote">Most countries need 6 months left to travel</div>' : ''}</button>`).join('')}${exp.length > 3 ? `<div class="msub" style="font-size:13px">and ${exp.length - 3} more</div>` : ''}</div></div>`;
 }
 function countUp() {
   if (S.counted) return; S.counted = true;
@@ -1070,7 +1071,7 @@ function countUp() {
 }
 function homeHeader() {
   return `<div class="topbar homebar"><div class="brandmark"><img src="icons/emblem-128.png?v=${VERSION}" alt=""><span>SENTRA</span></div>
-    <button class="avbtn" data-act="settings" aria-label="Settings">${initial()}</button></div>`;
+    <button class="iconbtn${S.loading ? ' spinning' : ''}" data-act="refresh" aria-label="Refresh">${ico('refresh')}</button><button class="avbtn" data-act="settings" aria-label="Settings">${initial()}</button></div>`;
 }
 function renderHome() {
   let body;
@@ -1191,9 +1192,9 @@ function renderSection(id) {
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}${shr ? `<div class="status"><span class="dot ok">${ico('users')}</span>Shared by ${esc(((folder.owners || [])[0] || {}).displayName || 'someone')} · <span class="acc ${catAccess(folder)}">${accLabel(catAccess(folder))}</span></div>` : statusLine()}
       ${inFolder ? `<div class="crumb">${ico('folder')}${esc(folderPath(id))}</div>` : ''}${foldersHtml}${chips}${listHtml}
     </div>
-    ${S.sel ? `<nav class="selactions">${[['share', 'users', 'Share'], ['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
+    ${S.sel ? `<nav class="selactions">${[['read', 'scan', 'Read'], ['share', 'users', 'Share'], ['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].filter(([a]) => !shr || a !== 'read').map(([a, ic, l]) =>
       `<button class="${a === 'delete' ? 'danger' : ''}" data-bulk="${a}" ${S.sel.size ? '' : 'disabled'}>${ico(ic)}<span>${l}</span></button>`).join('')}</nav>`
-    : bottomNav(shr ? 'shared' : 'home', !shr || (!folder.virtual && caps(folder).canAddChildren))}</div>`;
+    : (!shr || (!folder.virtual && caps(folder).canAddChildren)) ? `<button class="fabcoin" data-act="add" aria-label="Add documents">${ico('plus')}</button>` : ''}</div>`;
 }
 
 function renderSettings() {
@@ -1386,12 +1387,14 @@ function sectionMenu(id) {
   const fd = folderById(id), word = fd ? 'folder' : 'category';
   sheet(`<h3>${esc(name)}</h3>${fd ? `<p class="sub">${esc(folderPath(id))}</p>` : ''}
     <button class="opt" data-a="share"><span class="oi">${ico('users')}</span>Share ${word}…</button>
+    <button class="opt" data-a="readall"><span class="oi">${ico('scan')}</span>Read documents…</button>
     <button class="opt" data-a="rename"><span class="oi">${ico('edit')}</span>Rename ${word}</button>
     ${fd ? `<button class="opt" data-a="moveto"><span class="oi">${ico('move')}</span>Move folder…</button>` : ''}
     <button class="opt danger" data-a="delete"><span class="oi">${ico('trash')}</span>Delete ${word}</button>`,
     async (a) => {
       closeSheet();
       try {
+        if (a === 'readall') return readPicker(id);
         if (a === 'share') { const sec = S.sections.find(x => x.id === id) || fd || {}; return shareSheet({ item: { id, name, mimeType: FOLDER, properties: sec.viewOnly ? { sentraViewOnly: '1' } : {} } }); }
         if (a === 'rename') {
           const n = await ask(`Rename ${word}`, { value: name }); if (!n || n === name) return;
@@ -1557,6 +1560,63 @@ async function uploadFlow(files, sectionId, opts = {}) {
   render();
 }
 
+/* ---- read every unread document in one go ---- */
+const canReadDoc = (f) => ['img', 'pdf'].includes(kindOf(f)) || (f.mimeType || '') === 'application/vnd.google-apps.document';
+function unreadDocs(scope) {
+  const pool = scope ? allFolderIds(scope).flatMap(id => (S.files[id] || []).map(f => ({ ...f, _sec: f._sec || id }))) : allFiles();
+  return pool.filter(f => !isShared(f) && canReadDoc(f) && !readProps(f).type);
+}
+function readPicker(scope) {
+  if (!token() || !navigator.onLine) return toast('Connect to the internet and Google first');
+  const list = unreadDocs(scope);
+  if (!list.length) return sheet(`<h3>Nothing to read</h3><p class="sub">Every photo and PDF in ${esc(sectionName(scope))} already has its details. Word files and shared files can’t be read.</p><div class="row"><button data-a="close">OK</button></div>`);
+  const picked = new Set(list.map(f => f.id));
+  const draw = () => {
+    const all = picked.size === list.length;
+    sheet(`<h3>Read documents</h3><p class="sub">Google reads the ticked ones and SENTRA saves the details inside each. Untick any you don’t want read.</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:0 4px 10px"><span style="color:var(--mist);font-size:13px">${list.length} not read yet${scope && folderById(scope) ? '' : ''}</span><button class="linkbtn" data-a="all">${all ? 'Select none' : 'Select all'}</button></div>
+      ${list.map(f => `<label class="xrow"><input type="checkbox" data-pid="${f.id}" ${picked.has(f.id) ? 'checked' : ''}><span>${esc(f.name)}<small>${esc(folderPath(f._sec) || '')}</small></span></label>`).join('')}
+      <p class="note" style="margin:10px 4px 0">It takes a few seconds per document. Keep SENTRA open until it finishes.</p>
+      <div class="row"><button data-a="close">Cancel</button><button class="primary" data-a="go" ${picked.size ? '' : 'disabled'}>Read ${picked.size} document${picked.size === 1 ? '' : 's'}</button></div>`,
+      (a) => {
+        if (a === 'all') { if (picked.size === list.length) picked.clear(); else list.forEach(f => picked.add(f.id)); return draw(); }
+        if (a === 'go' && picked.size) return readList(list.filter(f => picked.has(f.id)));
+      });
+    $$('#sheet-root [data-pid]').forEach(cb => cb.addEventListener('change', () => {
+      cb.checked ? picked.add(cb.dataset.pid) : picked.delete(cb.dataset.pid);
+      const go = $('#sheet-root [data-a=go]'); go.disabled = !picked.size; go.textContent = `Read ${picked.size} document${picked.size === 1 ? '' : 's'}`;
+      const al = $('#sheet-root [data-a=all]'); al.textContent = picked.size === list.length ? 'Select none' : 'Select all';
+    }));
+  };
+  draw();
+}
+async function readList(list) {
+  if (!token() || !navigator.onLine) return toast('Connect to the internet and Google first');
+  let stop = false, read = 0, empty = 0, failed = 0;
+  const bd = sheet(`<h3 id="ra-t">Reading 1 of ${list.length}…</h3><p class="sub" id="ra-n"></p><div class="progress"><i id="ra-p"></i></div><p class="note" style="margin:6px 2px">Keep SENTRA open until it finishes.</p><div class="row"><button data-a="stop">Stop</button></div>`, (a) => { if (a === 'stop') { stop = true; const b = bd.querySelector('[data-a=stop]'); if (b) { b.disabled = true; b.textContent = 'Stopping…'; } } });
+  bd.dataset.busy = '1';
+  for (const [i, f] of list.entries()) {
+    if (stop) break;
+    const t = $('#ra-t'), n = $('#ra-n'), p = $('#ra-p');
+    if (t) t.textContent = `Reading ${i + 1} of ${list.length}…`; if (n) n.textContent = f.name; if (p) p.style.width = (i / list.length * 100) + '%';
+    try {
+      const text = await ocrFile(f);
+      await saveText(f.id, text).catch(() => {});
+      const type = guessType(text, f);
+      const { fields, extras } = extractDetails(text, type);
+      const keep = extras.filter(([l]) => !/^(Number|Date)( \d+)?$/.test(l)).slice(0, 10);
+      if (!Object.keys(fields).length && !keep.length) { empty++; continue; }
+      await saveDetails(f, type, fields, keep);
+      read++;
+    } catch (e) {
+      failed++;
+      if (e instanceof AuthError) { stop = true; break; }
+    }
+  }
+  closeSheet(); await saveListing(); render();
+  const msg = [read ? `${read} read` : '', empty ? `${empty} had no text to read` : '', failed ? `${failed} couldn't be read` : ''].filter(Boolean).join(' · ') || 'Nothing was read';
+  sheet(`<h3>${stop && read + empty + failed < list.length ? 'Stopped' : 'Done'}</h3><p class="sub">${msg}.</p><p class="note">Open any document to see or fix its details.${expiring().length ? ' Documents with an expiry date that is coming up show on Home.' : ''}</p><div class="row"><button class="primary" data-a="close">OK</button></div>`);
+}
 /* ------------------------------------------------------------------ global click handling */
 document.addEventListener('click', async (e) => {
   if (!AES || e.target.closest('#sheet-root') || e.target.closest('.viewer')) return;
@@ -2672,6 +2732,14 @@ async function bulkAction(kind) {
   if (!files.length) return;
   const n = files.length, docs = `${n} document${n > 1 ? 's' : ''}`;
   const finish = async (msg) => { S.sel = null; await saveListing(); closeSheet(); if (msg) toast(msg); render(); };
+  if (kind === 'read') {
+    const todo = files.filter(f => !isShared(f) && canReadDoc(f));
+    if (!todo.length) return toast('These can’t be read (only photos and PDFs can)');
+    const already = todo.filter(f => readProps(f).type).length;
+    if (already && !await confirmBox(`Read ${todo.length} document${todo.length === 1 ? '' : 's'}?`, `${already} already ${already === 1 ? 'has' : 'have'} details. Reading again replaces ${already === 1 ? 'them' : 'their details'} with what Google reads now.`, 'Read', 'primary')) return;
+    S.sel = null; render();
+    return readList(todo);
+  }
   try {
     if (kind === 'share') return shareSheet({ items: files });
     if (kind === 'send') {

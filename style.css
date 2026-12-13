@@ -262,7 +262,7 @@ svg.i{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .ndot{position:absolute;top:10px;right:calc(50% - 16px);width:9px;height:9px;border-radius:50%;background:var(--danger);box-shadow:0 0 0 2px var(--night)}
 .selactions{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-b) + 12px);width:min(420px,calc(100% - 24px));z-index:6;display:flex;justify-content:space-around;padding:10px 6px;border-radius:24px;
   background:var(--navbg);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);border:1px solid var(--hair);box-shadow:0 20px 40px -12px rgba(0,0,0,.55)}
-.selactions button{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:52px;font-size:11.5px;font-weight:600;color:var(--soft)}
+.selactions button{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:42px;font-size:11px;font-weight:600;color:var(--soft)}
 .selactions button svg{color:var(--acc);width:21px;height:21px}
 .selactions button.danger,.selactions button.danger svg{color:var(--danger)}
 .selactions button:disabled{opacity:.4}
@@ -434,7 +434,7 @@ a.opt{text-decoration:none}
 .ex svg{width:16px;height:16px}
 .ex:active{color:var(--danger)}
 .dremove{display:block;width:100%;margin-top:12px;padding:12px;color:var(--danger);font-weight:600}
-.xrow{display:flex;align-items:center;gap:12px;margin:0 0 8px;padding:12px 14px;border-radius:15px;border:1px solid var(--hair)}
+.xrow{cursor:pointer;display:flex;align-items:center;gap:12px;margin:0 0 8px;padding:12px 14px;border-radius:15px;border:1px solid var(--hair)}
 .xrow input{width:20px;height:20px;accent-color:#D9B46A;flex:none}
 .xrow span{display:flex;flex-direction:column;color:var(--text);font-weight:600;word-break:break-word}
 .xrow small{color:var(--mist);font-weight:400;font-size:12px}
@@ -511,3 +511,10 @@ body.has-ib .topbar{padding-top:calc(var(--safe-t) + 104px)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 input[type=search]::-webkit-search-cancel-button,input[type=search]::-webkit-search-decoration{-webkit-appearance:none;display:none}
 .vprev{min-height:200px;justify-content:center}
+.fabcoin{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-b) + 18px);z-index:6;width:62px;height:62px;border-radius:50%;display:grid;place-items:center;color:#22180A;
+  background:radial-gradient(circle at 32% 26%,#FFF4CE 0%,#F1D27E 24%,#D4A54E 52%,#A97A2C 78%,#D9B05A 100%);
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--night) 80%,transparent),0 0 0 5px color-mix(in srgb,#D9B46A 40%,transparent),0 14px 26px -6px rgba(0,0,0,.6),0 2px 0 rgba(255,255,255,.55) inset,0 -3px 6px rgba(120,80,10,.45) inset}
+.fabcoin svg{width:27px;height:27px;stroke-width:2.4}
+.fabcoin:active{transform:translateX(-50%) scale(.94)}
+.xnote{margin-top:6px;font-size:12.5px;color:#FFB3A6}
+.iconbtn.spinning svg{animation:spin 1s linear infinite}
