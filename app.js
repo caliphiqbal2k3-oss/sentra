@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '1.11.1';
+const VERSION = '2.0.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -29,6 +29,7 @@ const SS = { redirecting: 'sentra.redirecting', reopen: 'sentra.reopen', token: 
 
 /* ------------------------------------------------------------------ helpers */
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -153,7 +154,7 @@ function applyTheme() {
   const pref = localStorage.getItem(LS.theme) || 'system';
   const dark = pref === 'dark' || (pref === 'system' && darkMQ.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = dark ? '#0E1526' : '#F5F8FF';
+  const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = dark ? '#05110C' : '#F3F5F2';
 }
 darkMQ.addEventListener ? darkMQ.addEventListener('change', applyTheme) : darkMQ.addListener(applyTheme);
 applyTheme();
@@ -761,9 +762,9 @@ function renderLock() {
     app.innerHTML = `<div class="lockwrap">${LOCK_BG}
       <div class="lock">
         <div class="brand">
-          <img class="emblem" src="icons/emblem.png?v=${VERSION}" alt="SENTRA">
+          <span class="ringed"><img class="emblem" src="icons/emblem.png?v=${VERSION}" alt="SENTRA"></span>
           <div class="wm">SENTRA</div>
-          <p class="tag">Your Personal Document Space</p>
+          <p class="tag">Your private document vault</p>
         </div>
         <div class="auth">
           ${mode === 'enter' && faceState() ? `<button class="lockbadge face" data-k="face" aria-label="Unlock with Face ID">${ico('faceid')}</button>` : `<span class="lockbadge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0 1 10 0v3h.5A2.5 2.5 0 0 1 20 12.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5v-7A2.5 2.5 0 0 1 6.5 10zm2 0h6V7a3 3 0 0 0-6 0zm3 4a1.6 1.6 0 0 0-.8 3V19h1.6v-2a1.6 1.6 0 0 0-.8-3z" fill="currentColor"/></svg></span>`}
@@ -910,6 +911,7 @@ function render() {
   if (r.name === 'home') renderHome();
   else if (r.name === 'section') renderSection(r.id);
   else if (r.name === 'settings') renderSettings();
+  else if (r.name === 'search') renderSearch();
   else if (r.name === 'shared') renderShared();
   else if (r.name === 'friend') renderFriend();
   if (S._keepScroll) window.scrollTo(0, y);
@@ -974,19 +976,6 @@ function fileCard(f) {
     <div class="cap"><div class="nm">${esc(f.name)}</div>${S.sel ? '' : `<button class="more" data-more="${f.id}" aria-label="More options">${ico('more')}</button>`}</div>
     ${off ? '<span class="offdot" title="Saved on this phone"></span>' : ''}</div>`;
 }
-function bottomNav(active) {
-  return `<nav class="bnav">
-    <button class="${active === 'home' ? 'on' : ''}" data-act="nav-home">${ico('home')}<span>Home</span></button>
-    <button class="${active === 'shared' ? 'on' : ''}" data-act="nav-shared">${ico('users')}<span>Shared</span>${friendRequests().length ? '<i class="ndot"></i>' : ''}</button>
-    <button class="${active === 'settings' ? 'on' : ''}" data-act="settings">${ico('gear')}<span>Settings</span></button></nav>`;
-}
-function greeting() {
-  const h = new Date().getHours();
-  const part = h < 5 ? 'Good Evening' : h < 12 ? 'Good Morning' : h < 17 ? 'Good Afternoon' : 'Good Evening';
-  const user = JSON.parse(localStorage.getItem(LS.user) || 'null');
-  const first = user && user.name ? user.name.split(' ')[0] : '';
-  return `<div class="hello"><h1>${part}${first ? `, <b>${esc(first)}</b>` : ''}</h1><p>Your documents, organised and accessible.</p></div>`;
-}
 function fmtGB(n) { const g = n / 1073741824; return g >= 10 ? g.toFixed(0) + ' GB' : g >= 1 ? g.toFixed(1) + ' GB' : (n / 1048576).toFixed(0) + ' MB'; }
 function overview() {
   const total = allFiles().length;
@@ -1021,54 +1010,139 @@ function setupCarousel() {
   if (S.carX) el.scrollLeft = S.carX;
   paint();
 }
+function bottomNav(active, canAdd = true) {
+  const b = (act, icon, label, on, extra = '') => `<button class="${on ? 'on' : ''}" data-act="${act}" aria-label="${label}">${ico(icon)}<span>${label}</span>${extra}</button>`;
+  return `<nav class="dock" aria-label="Main">
+    ${b('nav-home', 'home', 'Home', active === 'home')}
+    ${b('nav-search', 'search', 'Search', active === 'search')}
+    <button class="coin ${canAdd ? '' : 'off'}" data-act="add" aria-label="Add documents">${ico('plus')}</button>
+    ${b('nav-shared', 'users', 'Shared', active === 'shared', friendRequests().length ? '<i class="ndot"></i>' : '')}
+    ${b('settings', 'gear', 'Settings', active === 'settings')}</nav>`;
+}
+const me_ = () => JSON.parse(localStorage.getItem(LS.user) || 'null') || {};
+const initial = () => esc(((me_().name || me_().email || 'S').trim()[0] || 'S').toUpperCase());
+function greeting(exp) {
+  const h = new Date().getHours();
+  const part = h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  const first = (me_().name || '').split(' ')[0];
+  const soon = exp.length;
+  const line = !allFiles().length ? 'Your private<br>document vault.' : soon ? `${soon} document${soon === 1 ? ' is' : 's are'}<br>expiring soon.` : 'Everything is safe<br>and in order.';
+  return `<div class="hello"><small>${part}${first ? ', ' + esc(first) : ''}</small><h1>${line}</h1></div>`;
+}
+/* ---- expiry dates read from document details ---- */
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function parseDate(v) {
+  v = normDigits(String(v || '')).trim().toLowerCase();
+  let m = v.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  m = v.match(/^(\d{1,2})[\/\-. ]+([a-z]{3,}|\d{1,2})[\/\-. ,]+(\d{2,4})/);
+  if (!m) return null;
+  const mon = /\d/.test(m[2]) ? +m[2] - 1 : MONTHS.indexOf(m[2].slice(0, 3));
+  let y = +m[3]; if (y < 100) y += 2000;
+  if (mon < 0 || mon > 11) return null;
+  const d = new Date(y, mon, +m[1]); return isNaN(d) ? null : d;
+}
+function expiryOf(f) {
+  const rows = detailRows(f);
+  const r = rows.find(x => x.key === 'expiry') || rows.find(x => /expir|valid until|valid till|expiry|تاريخ الانتهاء/i.test(x.label || ''));
+  const d = r && parseDate(r.value); return d;
+}
+function expiring() {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return allFiles().map(f => { const d = expiryOf(f); return d ? { f, d, days: Math.round((d - today) / 864e5) } : null; })
+    .filter(x => x && x.days <= 90 && x.days >= -180).sort((a, b) => a.days - b.days);
+}
+const leftText = (n) => n < 0 ? `Expired ${-n === 1 ? 'yesterday' : -n < 60 ? -n + ' days ago' : Math.round(-n / 30) + ' months ago'}` : n === 0 ? 'Expires today' : n < 60 ? `${n} day${n === 1 ? '' : 's'} left` : `${Math.round(n / 30)} months left`;
+function expiryCard(exp) {
+  if (!exp.length) return '';
+  const top = exp.slice(0, 3);
+  return `<div class="metal"><div class="sheen"></div>
+    <div class="lab">${ico('clock')}Expiring soon</div>
+    <div class="bigt"><span class="gold-txt" data-count="${exp.length}">${exp.length}</span> document${exp.length === 1 ? '' : 's'}</div>
+    <div class="msub">Renew ${exp.length === 1 ? 'it' : 'them'} before the date${exp.length === 1 ? '' : 's'} below.</div>
+    <div class="exp">${top.map(e => `<button data-open="${e.f.id}"><div class="r"><b>${esc(e.f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</b><em class="${e.days < 0 ? 'late' : e.days > 60 ? 'calm' : ''}">${leftText(e.days)}</em></div>
+      <div class="rail"><i style="width:${Math.max(4, Math.min(100, (e.days / 90) * 100)).toFixed(0)}%"></i></div></button>`).join('')}</div></div>`;
+}
+function countUp() {
+  if (S.counted) return; S.counted = true;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  $$('[data-count]').forEach(el => { const n = +el.dataset.count; if (!n) return; let t0 = null; const step = (t) => { t0 = t0 || t; const p = Math.min(1, (t - t0) / 900); el.textContent = Math.round(n * (1 - Math.pow(1 - p, 3))); if (p < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); });
+}
+function homeHeader() {
+  return `<div class="topbar homebar"><div class="brandmark"><img src="icons/emblem-128.png?v=${VERSION}" alt=""><span>SENTRA</span></div>
+    <button class="avbtn" data-act="settings" aria-label="Settings">${initial()}</button></div>`;
+}
 function renderHome() {
-  const q = S.query.trim().toLowerCase();
   let body;
-  if (q) {
-    const rh = S.remoteHits && S.remoteHits.q === q ? S.remoteHits.ids : null;
-    const hits = allFiles().filter(f => f.name.toLowerCase().includes(q) || detailText(f).toLowerCase().includes(q) || (S.ocr.get(f.id) || '').toLowerCase().includes(q) || (rh && rh.has(f.id)));
-    body = `<div class="headrow"><h3>Results</h3><span class="cnt">${hits.length} found</span></div>` +
-      (hits.length ? `<div class="list">${hits.map(f => fileRow(f, true)).join('')}</div>` : `<div class="empty">No documents match “${esc(S.query)}”.</div>`);
-  } else if (!S.sections.length) {
+  const exp = S.sections.length ? expiring() : [];
+  if (!S.sections.length) {
     body = S.loading ? '<div class="spinner"></div>' : `<div class="empty">${token() ? 'No categories yet.' : 'Connect to Google Drive to load your documents.'}</div>`;
   } else {
     const loose = (S.files[ROOT_ID] || []).length;
     const hv = view('homeView', 'grid');
     const items = S.sections.map(s => ({ id: s.id, name: s.name, n: countDocs(s.id), shared: s.shared }));
     if (loose) items.push({ id: ROOT_ID, name: 'Unsorted', n: loose });
-    const head = `<div class="headrow"><h3>Categories</h3>${viewToggle('homeView', hv)}</div>`;
+    const total = allFiles().length;
+    const head = `<div class="headrow"><h3>Categories</h3><span style="display:flex;align-items:center;gap:10px"><span class="cnt"><span data-count="${total}">${total}</span> document${total === 1 ? '' : 's'}</span>${viewToggle('homeView', hv)}</span></div>`;
     if (hv === 'list') {
       body = head + `<div class="list">${items.map(c => `<div class="file secrow" data-sec-open="${c.id}">${catIcon(c.name).html}
-          <div class="meta"><div class="t">${esc(c.name)}</div><div class="s">${c.n} document${c.n === 1 ? '' : 's'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}
-        <button class="file secrow addrow" data-act="newsec"><span class="cic" style="--c:var(--muted);--cb:var(--bg2)">${ico('plus')}</span><div class="meta"><div class="t" style="color:var(--muted)">New category</div></div></button></div>`;
+          <div class="meta"><div class="t">${esc(c.name)}</div><div class="s">${c.n ? c.n + ' document' + (c.n === 1 ? '' : 's') : 'Empty'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}
+        <button class="file secrow addrow" data-act="newsec"><span class="cic">${ico('plus')}</span><div class="meta"><div class="t">New category</div></div></button></div>`;
     } else if (hv === 'small') {
-      body = head + `<div class="smallgrid">${items.map(c => { const l = catIcon(c.name); return `
-        <button class="ssec" style="${l.style}" data-sec-open="${c.id}">${l.html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n}</span></button>`; }).join('')}
+      body = head + `<div class="smallgrid">${items.map(c => `<button class="ssec" data-sec-open="${c.id}">${catIcon(c.name).html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n}</span></button>`).join('')}
         <button class="ssec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New</span></button></div>`;
     } else if (hv === 'carousel') {
-      body = head + `<div class="carousel" id="carousel">${items.map(c => { const l = catIcon(c.name); return `
-        <button class="csec" style="${l.style}" data-sec-open="${c.id}"><span class="cglow"></span>${l.html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n} document${c.n === 1 ? '' : 's'}</span><span class="open">Open ${ico('right')}</span></button>`; }).join('')}
-        <button class="csec add" data-act="newsec">${'<span class="cic">' + ico('plus') + '</span>'}<span class="nm">New category</span></button></div>
+      body = head + `<div class="carousel" id="carousel">${items.map(c => `
+        <button class="csec" data-sec-open="${c.id}"><span class="cglow"></span>${catIcon(c.name).html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n} document${c.n === 1 ? '' : 's'}</span><span class="open">Open ${ico('right')}</span></button>`).join('')}
+        <button class="csec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New category</span></button></div>
         <div class="cdots" id="cdots">${items.concat([0]).map((_, i) => `<i data-i="${i}"></i>`).join('')}</div>`;
     } else {
-      body = head + `<div class="grid">${items.map(c => { const l = catIcon(c.name); return `
-        <button class="sec" style="${l.style}" data-sec-open="${c.id}">${l.html}${c.shared ? `<span class="shb" title="Shared">${ico('users')}</span>` : ''}
-          <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${c.n} document${c.n === 1 ? '' : 's'}</div></span></button>`; }).join('')}
-        <button class="sec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm" style="color:var(--muted)">New category</span></button></div>`;
+      body = head + `<div class="grid">${items.map(c => `
+        <button class="sec" data-sec-open="${c.id}">${catIcon(c.name).html}${c.shared ? `<span class="shb" title="Shared">${ico('users')}</span>` : ''}
+          <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${c.n ? c.n + ' document' + (c.n === 1 ? '' : 's') : 'Empty'}</div></span></button>`).join('')}
+        <button class="sec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New category</span></button></div>`;
     }
+    const recent = allFiles().slice().sort((a, b) => new Date(b.modifiedTime || 0) - new Date(a.modifiedTime || 0)).slice(0, 3);
+    if (recent.length) body += `<div class="headrow"><h3>Recent</h3><button class="lnkx" data-act="nav-search">Search</button></div><div class="list">${recent.map(f => fileRow(f, true)).join('')}</div>`;
   }
-  APP_SCREEN = `<div class="screen">
-    <div class="topbar homebar"><div class="brandmark"><img src="icons/emblem-128.png?v=${VERSION}" alt=""><span>SENTRA</span></div>
-      <button class="iconbtn" data-act="focussearch" aria-label="Search">${ico('search')}</button>
-      <button class="iconbtn" data-act="refresh" aria-label="Refresh">${ico('refresh')}</button></div>
+  APP_SCREEN = `<div class="screen">${homeHeader()}
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}
-      ${q ? '' : greeting() + overview()}
-      <div class="search">${ico('search')}<input id="q" type="search" placeholder="Search all documents" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search">${q ? `<button class="clear" data-act="clearsearch" aria-label="Clear">${ico('x')}</button>` : ''}</div>
-      ${statusLine()}
+      ${greeting(exp)}${expiryCard(exp)}
+      <div style="height:14px"></div>${statusLine()}
       ${body}</div>${bottomNav('home')}</div>`;
-  setupCarousel();
+  setupCarousel(); countUp();
+}
+/* ---- search ---- */
+function searchHits(q) {
+  const rh = S.remoteHits && S.remoteHits.q === q ? S.remoteHits.ids : null;
+  return allFiles().filter(f => f.name.toLowerCase().includes(q) || typeLabel(f).toLowerCase().includes(q) || detailText(f).toLowerCase().includes(q) || (S.ocr.get(f.id) || '').toLowerCase().includes(q) || (rh && rh.has(f.id)));
+}
+const KINDS = [['img', 'image', 'Photos and scans'], ['pdf', 'pdf', 'PDFs'], ['txt', 'text', 'Text documents'], ['other', 'file', 'Other files']];
+function renderSearch() {
+  const q = S.query.trim().toLowerCase();
+  const all = allFiles();
+  let body;
+  if (S.skind) {
+    const k = KINDS.find(x => x[0] === S.skind) || KINDS[0];
+    const list = sortList(all.filter(f => filterKind(f) === k[0]));
+    body = `<div class="headrow"><h3>${k[2]}</h3><button class="lnkx" data-act="skindclear">Back</button></div>${list.length ? `<div class="list">${list.map(f => fileRow(f, true)).join('')}</div>` : '<div class="empty">Nothing here.</div>'}`;
+  } else if (q) {
+    const hits = searchHits(q);
+    body = `<div class="headrow"><h3>${hits.length} result${hits.length === 1 ? '' : 's'}</h3></div>` +
+      (hits.length ? `<div class="list">${hits.map(f => fileRow(f, true)).join('')}</div>` : `<div class="empty">No documents match “${esc(S.query)}”.<p>Search looks in names, types and the details read from your documents.</p></div>`);
+  } else {
+    const types = [...new Set(all.map(typeLabel).filter(Boolean))].slice(0, 10);
+    const counts = Object.fromEntries(KINDS.map(([k]) => [k, all.filter(f => filterKind(f) === k).length]));
+    body = (types.length ? `<div class="headrow" style="margin-top:6px"><h3>Quick finds</h3></div><div class="chips wrap">${types.map(t => `<button class="chip" data-qf="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : '') +
+      `<div class="headrow"><h3>By type</h3></div><div class="list">${KINDS.filter(([k]) => counts[k]).map(([k, ic, l]) => `<button class="file secrow" data-skind="${k}"><span class="cic">${ico(ic)}</span><div class="meta"><div class="t">${l}</div><div class="s">${counts[k]} document${counts[k] === 1 ? '' : 's'}</div></div><span class="chev">${ico('right')}</span></button>`).join('') || ''}</div>` +
+      (all.length ? '' : '<div class="empty plain">Your documents will be searchable here.</div>');
+  }
+  APP_SCREEN = `<div class="screen"><div class="topbar"><h2>Search</h2></div>
+    <div class="content">
+      <div class="search">${ico('search')}<input id="q" type="search" placeholder="Names, numbers, dates…" value="${esc(S.query)}" autocomplete="off" enterkeyhint="search">${q ? `<button class="clear" data-act="clearsearch" aria-label="Clear">${ico('x')}</button>` : ''}</div>
+      ${body}</div>${bottomNav('search')}</div>`;
   const qi = $('#q');
-  qi.addEventListener('input', () => { S.query = qi.value; driveSearch(S.query.trim().toLowerCase()); const pos = qi.selectionStart; renderHome(); loadThumbs(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); });
+  qi.addEventListener('input', () => { S.query = qi.value; S.skind = null; driveSearch(S.query.trim().toLowerCase()); const pos = qi.selectionStart; lastAppHtml = ''; renderSearch(); loadThumbs(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); });
 }
 
 const FILTERS = [['all', 'All', null], ['pdf', 'PDF', 'pdf'], ['img', 'Images', 'image'], ['txt', 'Text', 'text'], ['other', 'Other', 'file']];
@@ -1106,7 +1180,7 @@ function renderSection(id) {
   const foldersHtml = subs.length ? `<div class="list folders">${subs.map(fd => { const n = countDocs(fd.id), k = subFolders(fd.id).length; return `<div class="file folderrow" data-sec-open="${fd.id}"><span class="ic fold">${ico('folder')}</span>
       <div class="meta"><div class="t">${esc(fd.name)}</div><div class="s"><span>${n} document${n === 1 ? '' : 's'}${k ? ` · ${k} folder${k === 1 ? '' : 's'}` : ''}</span>${fd.shared ? `<span class="badge">${ico('users')}Shared</span>` : ''}</div></div>
       <button class="more" data-fmore="${fd.id}" aria-label="Folder options">${ico('more')}</button></div>`; }).join('')}</div>` : '';
-  const listHtml = loadingShared ? '<div class="spinner"></div>' : !all.length ? (subs.length ? '' : `<div class="empty">No documents here yet.${shr ? '' : '<br>Tap <b>＋</b> to add a document or a folder.'}</div>`)
+  const listHtml = loadingShared ? '<div class="spinner"></div>' : !all.length ? (subs.length ? '' : `<div class="empty"><div class="tilei">${ico('folder')}</div><h4>Nothing here yet</h4><p>${shr ? 'Nothing has been shared in here yet.' : 'Tap the gold <b>+</b> to add a document or a folder.<br>It goes to your Drive and stays on this phone.'}</p>${shr ? '' : '<button class="bigbtn" data-act="add">Add a document</button>'}</div>`)
     : iv === 'grid' ? `<div class="fgrid">${files.map(fileCard).join('')}</div>` : `<div class="list">${files.map(f => fileRow(f)).join('')}</div>`;
   APP_SCREEN = `<div class="screen">
     ${S.sel ? `<div class="topbar selbar"><button class="txtbtn" data-act="selcancel">Cancel</button><h2>${S.sel.size ? S.sel.size + ' selected' : 'Select documents'}</h2>
@@ -1119,7 +1193,7 @@ function renderSection(id) {
     </div>
     ${S.sel ? `<nav class="selactions">${[['share', 'users', 'Share'], ['send', 'send', 'Send'], ['move', 'move', 'Move'], ['copy', 'copy', 'Copy'], ['offline', 'download', 'Save'], ['delete', 'trash', 'Delete']].map(([a, ic, l]) =>
       `<button class="${a === 'delete' ? 'danger' : ''}" data-bulk="${a}" ${S.sel.size ? '' : 'disabled'}>${ico(ic)}<span>${l}</span></button>`).join('')}</nav>`
-    : (!shr || (!folder.virtual && caps(folder).canAddChildren)) ? `<button class="fab" data-act="add" aria-label="Add document">${ico('plus')}</button>` : ''}</div>`;
+    : bottomNav(shr ? 'shared' : 'home', !shr || (!folder.virtual && caps(folder).canAddChildren))}</div>`;
 }
 
 function renderSettings() {
@@ -1129,11 +1203,13 @@ function renderSettings() {
   const theme = localStorage.getItem(LS.theme) || 'system';
   const opt = (act, icon, label, v = '', cls = '') => `<button class="opt ${cls}" data-act="${act}"><span class="oi">${ico(icon)}</span>${label}${v ? `<span class="v">${v}</span>` : ''}</button>`;
   APP_SCREEN = `<div class="screen">
-    <div class="topbar"><h2 style="font-size:24px">Settings</h2></div>
+    <div class="topbar"><h2>Settings</h2></div>
     <div class="content settings">${updateBanner()}
-      ${user ? `<div class="account"><span class="av">${esc((user.name || user.email || '?')[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(user.name || '')}</div><div class="em">${esc(user.email || '')}</div></div></div>` : ''}
+      ${user ? (() => { const tot = allFiles().length, off = allFiles().filter(f => S.offlineIds.has(f.id)).length; return `<div class="metal"><div class="sheen"></div>
+        <div class="profile"><span class="avbtn">${initial()}</span><span style="min-width:0"><b>${esc(user.name || 'You')}</b><small>${esc(user.email || '')}</small>${token() ? '<small class="conn">Google Drive connected</small>' : ''}</span></div>
+        <div class="mstat"><div class="r"><span>Saved on this phone</span><b>${off} of ${tot}</b></div><div class="rail"><i style="width:${tot ? Math.max(3, off / tot * 100).toFixed(0) : 0}%"></i></div></div></div>`; })() : ''}
       <div class="label">Appearance</div>
-      <div class="themeseg">${[['system', 'phone', 'System'], ['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([k, ic, l]) =>
+      <div class="themeseg">${[['system', 'phone', 'System'], ['dark', 'moon', 'Dark'], ['light', 'sun', 'Light']].map(([k, ic, l]) =>
         `<button class="${theme === k ? 'on' : ''}" data-settheme="${k}">${ico(ic)}${l}</button>`).join('')}</div>
       <div class="label">Security</div>
       <div class="group">${faceSupported() ? opt('faceid', 'faceid', 'Face ID unlock', faceState() ? 'On' : 'Off') : ''}${opt('changepin', 'hash', 'Change PIN')}${opt('secretcode', 'key', 'Secret code', codeState() ? (isTrusted() ? 'On · trusted device' : 'On') : 'Off')}${opt('lockafter', 'clock', 'Lock when I leave', laLabel)}${opt('locknow', 'lock', 'Lock now')}</div>
@@ -1155,7 +1231,11 @@ function closeViewer() { VIEWER_HOOK = null; const v = $('.viewer'); if (v) v.re
 async function openFile(f) {
   closeViewer();
   const v = document.createElement('div'); v.className = 'viewer';
-  v.innerHTML = `<div class="vbar"><button class="iconbtn" data-v="close" aria-label="Close">${ico('x')}</button><div class="t">${esc(f.name)}</div><button class="iconbtn" data-v="share" aria-label="Send">${ico('send')}</button><button class="iconbtn" data-v="more" aria-label="More options">${ico('more')}</button></div><div class="vbody"><div class="spinner"></div></div>`;
+  const own = !isShared(f), canSend = !isShared(f) || caps(f).canDownload;
+  v.innerHTML = `<div class="vbar"><button class="iconbtn" data-v="close" aria-label="Back">${ico('back')}</button><div class="t">${esc(folderPath(f._sec) || sectionName(f._sec) || '')}</div><button class="iconbtn" data-v="more" aria-label="More options">${ico('more')}</button></div>
+    <div class="vbody"><h1 class="vtitle">${esc(f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</h1><div class="vprev"><div class="spinner"></div></div>
+    <div class="vacts">${own ? `<button data-v="sharef">${ico('users')}Share</button>` : ''}<button data-v="share" ${canSend ? '' : 'disabled'}>${ico('send')}Send</button>${own ? `<button data-v="move">${ico('move')}Move</button>` : `<button data-v="save" ${canSend ? '' : 'disabled'}>${ico('download')}Save</button>`}<button data-v="more">${ico('more')}More</button></div></div>`;
+  if (!own) $('.vacts', v).style.gridTemplateColumns = 'repeat(3,1fr)';
   document.body.appendChild(v);
   let blob = null;
   v.addEventListener('click', (e) => {
@@ -1163,6 +1243,9 @@ async function openFile(f) {
       if (b.dataset.v === 'close') closeViewer();
       if (b.dataset.v === 'share') blob ? shareBlob(blob, f.name) : toast('Still loading…');
       if (b.dataset.v === 'more') fileMenu(f);
+      if (b.dataset.v === 'sharef') shareSheet({ item: f });
+      if (b.dataset.v === 'save') blob ? shareBlob(blob, f.name) : toast('Still loading…');
+      if (b.dataset.v === 'move') (async () => { try { const to = await pickSection('Move to…', f._sec); if (!to) return; toast('Moving…'); const u = await moveItem(f, to); removeFile(f._sec, f.id); (S.files[to] = S.files[to] || []).push(u); sortFiles(to); await saveListing(); toast(`Moved to ${folderPath(to)}`); closeViewer(); render(); } catch (er) { handleErr(er); } })();
       if (b.dataset.v === 'read') readFlow(f, saved);
       if (b.dataset.v === 'details') editDetails(f, readProps(f).type || 'other', detailRows(f), [], saved);
       if (b.dataset.v === 'adddetail') addDetailSheet(f);
@@ -1171,12 +1254,12 @@ async function openFile(f) {
     const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy, cp.classList.contains('drow') ? cp : null);
     if (e.target.tagName === 'IMG') e.target.classList.toggle('zoom');
   });
-  const body = $('.vbody', v);
-  const paintCard = () => { const old = $('.dcard', v); const html = detailsCard(f); if (old) { if (html) old.outerHTML = html; else old.remove(); } else if (html) body.insertAdjacentHTML('afterbegin', html); };
+  const body = $('.vprev', v);
+  const paintCard = () => { const old = $('.dcard', v); const html = detailsCard(f); if (old) { if (html) old.outerHTML = html; else old.remove(); } else if (html) $('.vacts', v).insertAdjacentHTML('afterend', html); };
   const saved = (u) => { f = u; paintCard(); };
   VIEWER_HOOK = { id: f.id, saved };
   if (isShared(f) && !caps(f).canDownload) {
-    const sb = $('[data-v="share"]', v); if (sb) sb.remove();
+    $$('[data-v="share"],[data-v="save"]', v).forEach(x => x.disabled = true);
     await viewOnlyPreview(f, body); paintCard(); return;
   }
   try {
@@ -1339,60 +1422,139 @@ function sectionMenu(id) {
     });
 }
 
+function validDest(id) { return id && (id === ROOT_ID || S.sections.some(s => s.id === id) || folderById(id) || (S.route.shared && id === S.route.id)); }
 function addFlow(sectionId) {
-  sheet(`<h3>Add to ${esc(sectionName(sectionId) || 'SENTRA')}</h3><p class="sub">It will be saved in your Google Drive.</p>
-    <button class="opt" data-a="cam"><span class="oi">${ico('camera')}</span>Take a photo</button>
-    <button class="opt" data-a="gal"><span class="oi">${ico('image')}</span>Choose from photos</button>
-    <button class="opt" data-a="file"><span class="oi">${ico('pdf')}</span>Choose a PDF or file</button>
-    ${sectionId && sectionId !== ROOT_ID && !String(sectionId).startsWith('v:') && (S.sections.some(s => s.id === sectionId) || folderById(sectionId)) ? `<button class="opt" data-a="newfolder"><span class="oi">${ico('folder')}</span>New folder</button>` : ''}`,
+  const dest = validDest(sectionId) ? sectionId : validDest(S.lastDest) ? S.lastDest : (S.sections[0] || {}).id || ROOT_ID;
+  if (!dest) return toast('Connect to Google Drive first');
+  const own = !S.route.shared || dest !== S.route.id;
+  const canFolder = own && dest !== ROOT_ID && (S.sections.some(s => s.id === dest) || folderById(dest));
+  const where = (S.route.shared && dest === S.route.id) ? (sectionName(dest) || 'Shared folder') : folderPath(dest) || 'Unsorted';
+  const tile = (a, ic, b, s) => `<button data-a="${a}"><span class="tilei">${ico(ic)}</span><span><b>${b}</b><small>${s}</small></span></button>`;
+  sheet(`<h3>Add to SENTRA</h3><p class="sub">Saved to your Google Drive and kept on this phone.</p>
+    <div class="addgrid">${tile('cam', 'scan', 'Scan', 'Use the camera')}${tile('gal', 'image', 'Photo', 'From your photos')}${tile('file', 'file', 'File or PDF', 'From Files')}${canFolder ? tile('newfolder', 'folder', 'New folder', 'Inside ' + esc(sectionName(dest))) : ''}</div>
+    ${own ? `<button class="saveto" data-a="dest">${ico('folder')}Save to<em>${esc(where)}</em><span class="chev">${ico('right')}</span></button>` : ''}`,
     async (a) => {
+      if (a === 'dest') { closeSheet(); const to = await pickSection('Save to…'); if (to) S.lastDest = to; return addFlow(to || dest); }
       if (a === 'newfolder') {
         closeSheet();
-        const n = await ask('New folder', { placeholder: 'e.g. Semester 1', ok: 'Create', sub: `Inside ${folderPath(sectionId)}` }); if (!n) return;
+        const n = await ask('New folder', { placeholder: 'e.g. Semester 1', ok: 'Create', sub: `Inside ${folderPath(dest)}` }); if (!n) return;
         try {
-          const f = await createFolder(n, sectionId);
-          (S.folders = S.folders || []).push({ id: f.id, name: f.name, parent: sectionId }); S.files[f.id] = [];
+          const f = await createFolder(n, dest);
+          (S.folders = S.folders || []).push({ id: f.id, name: f.name, parent: dest }); S.files[f.id] = [];
           await saveListing(); toast('Folder created'); return render();
         } catch (e) { return handleErr(e); }
       }
-      const inp = document.createElement('input'); inp.type = 'file';
-      if (a === 'cam') { inp.accept = 'image/*'; inp.capture = 'environment'; }
-      if (a === 'gal') { inp.accept = 'image/*'; inp.multiple = true; }
-      if (a === 'file') { inp.accept = 'application/pdf,image/*,.doc,.docx,.xls,.xlsx,.txt'; inp.multiple = true; }
-      inp.onchange = () => { closeSheet(); if (inp.files.length) uploadFlow([...inp.files], sectionId); };
+      if (a === 'cam') return scanFlow(dest);
+      const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
+      inp.accept = a === 'gal' ? 'image/*' : 'application/pdf,image/*,.doc,.docx,.xls,.xlsx,.txt';
+      inp.onchange = () => { closeSheet(); if (inp.files.length) uploadFlow([...inp.files], dest); };
       inp.click();
     });
 }
-async function uploadFlow(files, sectionId) {
+/* ---- scan several pages into one PDF ---- */
+function pickPhoto(onFile) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
+  inp.onchange = () => { if (inp.files[0]) onFile(inp.files[0]); };
+  inp.click();
+}
+async function toJpeg(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('This photo could not be read')); i.src = url; });
+    const k = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k);
+    const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), w, h, url: URL.createObjectURL(blob) };
+  } finally { URL.revokeObjectURL(url); }
+}
+function makePdf(pages) {
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const push = (x) => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n`); body(); push('\nendobj\n'); };
+  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const n = pages.length, kids = pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => push(`<< /Type /Pages /Kids [${kids}] /Count ${n} >>`));
+  pages.forEach((p, i) => {
+    const pw = 595.28, ph = +(595.28 * p.h / p.w).toFixed(2), base = 3 + i * 3;
+    const cs = `q ${pw} 0 0 ${ph} 0 0 cm /Im${i} Do Q`;
+    obj(base, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im${i} ${base + 2} 0 R >> >> /Contents ${base + 1} 0 R >>`));
+    obj(base + 1, () => push(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`));
+    obj(base + 2, () => { push(`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.bytes.length} >>\nstream\n`); push(p.bytes); push('\nendstream'); });
+  });
+  const total = 3 + n * 3, xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n${offs.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+function scanFlow(dest) {
+  const pages = []; let name = `Scan ${new Date().toLocaleDateString('en-GB').replace(/\//g, '-')}`, busy = false;
+  const add = async (file) => {
+    busy = true; draw();
+    try { pages.push(await toJpeg(file)); } catch (e) { toast(e.message); }
+    busy = false; draw();
+  };
+  const draw = () => {
+    if (!pages.length && !busy) return closeSheet();
+    const bd = sheet(`<h3>Scanned pages</h3><p class="sub">${pages.length > 1 ? 'All pages are saved together as one PDF.' : 'Scan more pages to keep them together in one PDF.'}</p>
+      <div class="pages">${pages.map((p, i) => `<div class="pg"><img src="${p.url}" alt="Page ${i + 1}"><b>${i + 1}</b><button class="x" data-a="del:${i}" aria-label="Remove page ${i + 1}">${ico('x')}</button></div>`).join('')}
+        ${busy ? '<div class="pg add"><div class="spinner" style="margin:0;width:26px;height:26px"></div></div>' : `<button class="pg add" data-a="more">${ico('scan')}<small>Scan another page</small></button>`}</div>
+      <div class="field" style="margin-top:16px"><label for="scn">Name</label><input id="scn" value="${esc(name)}" autocomplete="off"></div>
+      <button class="saveto" data-a="dest" style="margin-top:0">${ico('folder')}Save to<em>${esc(folderPath(dest) || 'Unsorted')}</em><span class="chev">${ico('right')}</span></button>
+      <div class="row"><button data-a="cancel">Cancel</button><button class="primary" data-a="save" ${busy || !pages.length ? 'disabled' : ''}>Save ${pages.length} page${pages.length === 1 ? '' : 's'}</button></div>`,
+      async (a) => {
+        const inp = $('#scn', bd); if (inp) name = inp.value.trim() || name;
+        if (a.startsWith('del:')) { URL.revokeObjectURL(pages[+a.slice(4)].url); pages.splice(+a.slice(4), 1); return draw(); }
+        if (a === 'more') return pickPhoto(add);
+        if (a === 'cancel') { pages.forEach(p => URL.revokeObjectURL(p.url)); return closeSheet(); }
+        if (a === 'dest') { const to = await pickSection('Save to…'); if (to) { dest = to; S.lastDest = to; } return draw(); }
+        if (a === 'save' && !busy && pages.length) {
+          const pdf = makePdf(pages); pages.forEach(p => URL.revokeObjectURL(p.url)); closeSheet();
+          uploadFlow([new File([pdf], name.replace(/\.pdf$/i, '') + '.pdf', { type: 'application/pdf' })], dest, { named: true });
+        }
+      });
+    bd.dataset.busy = '1';
+  };
+  pickPhoto(add);
+}
+async function uploadFlow(files, sectionId, opts = {}) {
   const today = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+  const many = files.length > 1;
+  let done = 0, queued = 0, failed = 0;
+  let step = null;
   for (const [i, file] of files.entries()) {
     const ext = (file.name.match(/\.[a-z0-9]+$/i) || [''])[0] || (file.type === 'application/pdf' ? '.pdf' : file.type.startsWith('image/') ? '.jpg' : '');
     const generic = /^(image|IMG_|photo|\d)/i.test(file.name);
-    const suggested = generic ? `Document ${today}${files.length > 1 ? ' (' + (i + 1) + ')' : ''}` : file.name.replace(/\.[^.]+$/, '');
-    const name = await ask(files.length > 1 ? `Name for file ${i + 1} of ${files.length}` : 'Name this document', { value: suggested, ok: 'Upload', sub: 'Example: Emirates ID (front)' });
-    if (!name) continue;
+    const suggested = generic ? `Document ${today}${many ? ' (' + (i + 1) + ')' : ''}` : file.name.replace(/\.[^.]+$/, '');
+    let name = suggested;
+    if (!many && !opts.named) { name = await ask('Name this document', { value: suggested, ok: 'Add', sub: 'Example: Emirates ID (front)' }); if (!name) return; }
     const full = name + (name.toLowerCase().endsWith(ext.toLowerCase()) ? '' : ext);
     const blob = file.type ? file : new Blob([file], { type: 'application/octet-stream' });
-    if (!navigator.onLine || !token()) {
-      await queueUpload(blob, full, sectionId); toast('Saved on this phone — will upload to Drive when you are online'); continue;
-    }
-    const bd = sheet(`<h3>Uploading…</h3><p class="sub">${esc(full)}</p><div class="progress"><i id="pg"></i></div>`);
+    if (!navigator.onLine || !token()) { await queueUpload(blob, full, sectionId); queued++; continue; }
+    if (many) { if (!step) step = progressSheet(`Adding ${files.length} documents…`, files.length); const t = $('#sheet-root h3'); if (t) t.textContent = `Adding ${i + 1} of ${files.length}…`; }
+    else { const bd = sheet(`<h3>Adding…</h3><p class="sub">${esc(full)}</p><div class="progress"><i id="pg"></i></div>`); bd.dataset.busy = '1'; }
     try {
-      const f = await uploadBlob(blob, full, sectionId, p => { const g = $('#pg', bd); if (g) g.style.width = (p * 100) + '%'; });
+      const f = await uploadBlob(blob, full, sectionId, p => { if (!many) { const g = $('#pg'); if (g) g.style.width = (p * 100) + '%'; } });
       await cachePut(f, blob).catch(() => {}); S.offlineIds.add(f.id);
       const store = S.route.shared ? S.sfiles : S.files;
-      (store[sectionId] = store[sectionId] || []).push(f); sortFiles(sectionId); await saveListing();
+      (store[sectionId] = store[sectionId] || []).push(f); sortFiles(sectionId);
       const secObj = S.sections.find(x => x.id === sectionId);
       if ((secObj && secObj.viewOnly) || S.rootViewOnly) driveJSON(`${API}/files/${f.id}?fields=id`, 'PATCH', { copyRequiresWriterPermission: true }).catch(() => {});
-      closeSheet(); toast('Uploaded to Google Drive ✓');
-      if (files.length === 1) setTimeout(() => offerRead({ ...f, _sec: sectionId }), 500);
+      done++; if (step) step(i + 1);
+      if (!many) { closeSheet(); await saveListing(); toast('Added to Google Drive ✓'); setTimeout(() => offerRead({ ...f, _sec: sectionId }), 500); }
     } catch (e) {
-      closeSheet();
-      if (e instanceof AuthError || !navigator.onLine) { await queueUpload(blob, full, sectionId); toast('Saved on this phone — will upload after you reconnect'); }
-      else toast('Upload failed: ' + e.message, 4000);
+      if (!many) closeSheet();
+      if (e instanceof AuthError || !navigator.onLine) { await queueUpload(blob, full, sectionId); queued++; }
+      else { failed++; if (!many) toast('Upload failed: ' + e.message, 4000); }
+      if (step) step(i + 1);
     }
     render();
   }
+  if (many) {
+    closeSheet(); await saveListing();
+    toast([done ? `${done} document${done === 1 ? '' : 's'} added ✓` : '', queued ? `${queued} saved on this phone, will upload when online` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(' · '), 3500);
+  } else if (queued) toast('Saved on this phone — will upload to Drive when you are online');
+  render();
 }
 
 /* ------------------------------------------------------------------ global click handling */
@@ -1431,6 +1593,10 @@ document.addEventListener('click', async (e) => {
   if (th) { localStorage.setItem(LS.theme, th.dataset.settheme); applyTheme(); return render(); }
   const vt = e.target.closest('[data-view]');
   if (vt) { const [k, v] = vt.dataset.view.split(':'); localStorage.setItem(LS[k], v); return render(); }
+  const qf = e.target.closest('[data-qf]');
+  if (qf) { S.query = qf.dataset.qf; S.skind = null; lastAppHtml = ''; return render(); }
+  const sk = e.target.closest('[data-skind]');
+  if (sk) { S.skind = sk.dataset.skind; return render(); }
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act;
   try {
@@ -1446,12 +1612,14 @@ document.addEventListener('click', async (e) => {
     if (act === 'sharedrefresh') { toast('Refreshing…'); S.sfiles = {}; await loadShared().catch(handleErr); await loadLinks().catch(() => {}); if (S.route.tab === 'people') await discoverPeople().catch(() => {}); return render(); }
     if (act === 'nav-home') { if (S.route.name !== 'home') { if (history.state && history.state.r) history.back(); else go({ name: 'home' }); } else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (act === 'focussearch') { const qi = $('#q'); if (qi) { qi.focus(); qi.scrollIntoView({ block: 'center', behavior: 'smooth' }); } return; }
-    if (act === 'clearsearch') { S.query = ''; return render(); }
+    if (act === 'clearsearch') { S.query = ''; lastAppHtml = ''; return render(); }
+    if (act === 'skindclear') { S.skind = null; return render(); }
+    if (act === 'nav-search') { if (S.route.name !== 'search') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'search' }); } setTimeout(() => { const q = $('#q'); if (q && !S.query) q.focus(); }, 60); return; }
     if (act === 'sort') return sortMenu();
     if (act === 'selstart') { S.sel = new Set(); return render(); }
     if (act === 'selcancel') { S.sel = null; return render(); }
     if (act === 'selall') { const ids = (b.dataset.ids || '').split(',').filter(Boolean); S.sel = ids.every(i => S.sel.has(i)) ? new Set() : new Set(ids); return render(); }
-    if (act === 'add') return addFlow(S.route.id);
+    if (act === 'add') return addFlow(S.route.name === 'section' && !S.route.shared ? S.route.id : S.route.name === 'section' ? S.route.id : null);
     if (act === 'secmenu') return sectionMenu(S.route.id);
     if (act === 'newsec') {
       const n = await ask('New category', { placeholder: 'e.g. Car Documents', ok: 'Create' }); if (!n) return;
@@ -1985,7 +2153,7 @@ function driveSearch(q) {
       const qq = q.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       const r = await gfetch(`${API}/files?q=${encodeURIComponent(`fullText contains '${qq}' and trashed = false`)}&fields=files(id)&pageSize=100`);
       const ids = new Set(((await r.json()).files || []).map(x => x.id));
-      if (S.query.trim().toLowerCase() === q) { S.remoteHits = { q, ids }; if (S.route.name === 'home') { renderHome(); loadThumbs(); const n = $('#q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } } }
+      if (S.query.trim().toLowerCase() === q) { S.remoteHits = { q, ids }; if (S.route.name === 'search') { lastAppHtml = ''; renderSearch(); loadThumbs(); const n = $('#q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } } }
     } catch {}
   }, 600);
 }
@@ -2408,9 +2576,9 @@ function renderFriend() {
     : items.length ? `<div class="list">${items.map(it => `<div class="file frow">${iconOf(it)}<div class="meta"><div class="t">${esc(nameOf(it))}</div><div class="s"><button class="acc ${it.level} lvlbtn" data-lvl="${it.id}">${LEVELS[it.level].label} ${ico('down')}</button></div></div><button class="txtbtn danger" data-stopit="${it.id}">Stop</button></div>`).join('')}</div>`
     : `<div class="empty small">You aren't sharing anything with them.</div>`;
   APP_SCREEN = `<div class="screen">
-    <div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>Friend</h2></div>
+    <div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2></h2></div>
     <div class="content">
-      <div class="account"><span class="av">${esc(email[0].toUpperCase())}</span><div style="min-width:0"><div class="nm">${esc(email)}</div><div class="em">${status}</div></div></div>
+      <div class="fhero"><span class="av">${esc(email[0].toUpperCase())}</span><b>${esc((info.name || email.split('@')[0]))}</b><small style="color:var(--mist)">${esc(email)}</small><div class="em">${status}</div></div>
       ${owner && !allowedList().includes(email) ? `<button class="opt" data-act="allowfriend" style="margin-top:10px;background:var(--card)"><span class="oi">${ico('lock')}</span>Allow them to sign in to SENTRA<span class="v">1 step</span></button>` : ''}
       ${!((S.links || {}).out || {})[email] && token() ? `<button class="opt" data-act="sendrequest" style="margin-top:10px;background:var(--card)"><span class="oi">${ico('users')}</span>Send friend request<span class="v">shows you in their Friends</span></button>` : ''}
       <div class="headrow" style="margin-top:22px"><h3>You share with them</h3></div>
@@ -2486,7 +2654,7 @@ function renderShared() {
       <p class="note">Friends use their own Google account and get their own SENTRA. They only see what you share with them.</p>`;
   }
   APP_SCREEN = `<div class="screen">
-    <div class="topbar"><h2 style="font-size:24px">Shared</h2><button class="iconbtn" data-act="sharedrefresh" aria-label="Refresh">${ico('refresh')}</button></div>
+    <div class="topbar"><h2>Shared</h2><button class="iconbtn" data-act="sharedrefresh" aria-label="Refresh">${ico('refresh')}</button></div>
     <div class="content">${updateBanner()}${signInBanner()}
       <div class="themeseg tabs"><button class="${tab === 'withme' ? 'on' : ''}" data-stab="withme">${ico('inbox')}Shared with me</button><button class="${tab === 'people' ? 'on' : ''}" data-stab="people">${ico('users')}Friends${friendRequests().length ? `<span class="nbadge">${friendRequests().length}</span>` : ''}</button></div>
       <div style="height:14px"></div>${body}</div>${bottomNav('shared')}</div>`;

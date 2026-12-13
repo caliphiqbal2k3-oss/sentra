@@ -1,17 +1,17 @@
 // SENTRA service worker: keeps the app itself available offline.
 // Documents are NOT cached here; they are stored encrypted by the app.
-const VERSION = 'sentra-1.11.1';
+const VERSION = 'sentra-2.0.0';
 const SHELL = [
   './',
   './index.html',
-  './style.css?v=1.11.1',
-  './app.js?v=1.11.1',
+  './style.css?v=2.0.0',
+  './app.js?v=2.0.0',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
-  './icons/emblem.png?v=1.11.1',
-  './icons/emblem-128.png?v=1.11.1'
+  './icons/emblem.png?v=2.0.0',
+  './icons/emblem-128.png?v=2.0.0'
 ];
 const PDFJS = [
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
@@ -43,7 +43,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   // Never touch Google sign-in or Drive traffic.
   if (url.hostname.endsWith('googleapis.com') || url.hostname.endsWith('google.com') || url.hostname.endsWith('googleusercontent.com')) return;
-  const isShell = url.origin === self.location.origin || url.hostname === 'cdnjs.cloudflare.com';
+  const isShell = url.origin === self.location.origin || url.hostname === 'cdnjs.cloudflare.com' || url.hostname === 'cdn.jsdelivr.net';
   if (!isShell) return;
   // The version file must always come fresh from GitHub so update checks work.
   if (url.pathname.endsWith('/version.json')) return;
