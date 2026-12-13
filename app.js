@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1227,6 +1227,14 @@ function renderSettings() {
 }
 
 /* ------------------------------------------------------------------ viewer */
+function openFullView(prev, name) {
+  const srcs = $$('img, canvas', prev).map(el => el.tagName === 'IMG' ? el.src : el.toDataURL('image/jpeg', 0.92));
+  if (!srcs.length) return;
+  const o = document.createElement('div'); o.className = 'fullview' + (srcs.length > 1 ? ' multi' : '');
+  o.innerHTML = `<button class="fvx" aria-label="Close">${ico('x')}</button>${srcs.map((u, i) => `<img src="${u}" alt="${esc(name)}${srcs.length > 1 ? ' page ' + (i + 1) : ''}">`).join('')}`;
+  o.addEventListener('click', (e) => { if (e.target.closest('.fvx') || srcs.length === 1) o.remove(); });
+  document.body.appendChild(o);
+}
 let viewerUrl = null, VIEWER_HOOK = null;
 function closeViewer() { VIEWER_HOOK = null; const v = $('.viewer'); if (v) v.remove(); if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; } }
 async function openFile(f) {
@@ -1234,7 +1242,7 @@ async function openFile(f) {
   const v = document.createElement('div'); v.className = 'viewer';
   const own = !isShared(f), canSend = !isShared(f) || caps(f).canDownload;
   v.innerHTML = `<div class="vbar"><button class="iconbtn" data-v="close" aria-label="Back">${ico('back')}</button><div class="t">${esc(folderPath(f._sec) || sectionName(f._sec) || '')}</div><button class="iconbtn" data-v="more" aria-label="More options">${ico('more')}</button></div>
-    <div class="vbody"><h1 class="vtitle">${esc(f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</h1><div class="vprev"><div class="spinner"></div></div>
+    <div class="vbody"><h1 class="vtitle">${esc(f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</h1><div class="vprev"><div class="spinner"></div></div><div class="vhint">Tap the document to see it full screen</div>
     <div class="vacts">${own ? `<button data-v="sharef">${ico('users')}Share</button>` : ''}<button data-v="share" ${canSend ? '' : 'disabled'}>${ico('send')}Send</button>${own ? `<button data-v="move">${ico('move')}Move</button>` : `<button data-v="save" ${canSend ? '' : 'disabled'}>${ico('download')}Save</button>`}<button data-v="more">${ico('more')}More</button></div></div>`;
   if (!own) $('.vacts', v).style.gridTemplateColumns = 'repeat(3,1fr)';
   document.body.appendChild(v);
@@ -1253,7 +1261,7 @@ async function openFile(f) {
       if (b.dataset.v === 'alltext') allTextSheet(f, saved);
     }
     const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy, cp.classList.contains('drow') ? cp : null);
-    if (e.target.tagName === 'IMG') e.target.classList.toggle('zoom');
+    if (e.target.closest('.vprev') && /^(IMG|CANVAS)$/.test(e.target.tagName)) openFullView($('.vprev', v), f.name);
   });
   const body = $('.vprev', v);
   const paintCard = () => { const old = $('.dcard', v); const html = detailsCard(f); if (old) { if (html) old.outerHTML = html; else old.remove(); } else if (html) $('.vacts', v).insertAdjacentHTML('afterend', html); };
@@ -1880,6 +1888,11 @@ function labelValue(lines, syns, key, startOnly) {
       if (!rest && NAME_IN_LINE.has(key) && idx > 0) rest = cleanValue(L.split(/[؀-ۿ]/)[0]); // "Al Qasimia University"
       if (!rest && lines[i + 1] && !startsWithLabel(lines[i + 1])) {
         let nx = lines[i + 1]; if (!isArabic(syn)) nx = nx.split(/[؀-ۿ]/)[0];
+        // two labels side by side ("Gender  Country of Stay" over "M  Pakistan"): give each its own part
+        const before = ALL_SYNS.some(o => o !== syn && !isArabic(o) && synAt(low.slice(0, idx), o) !== -1);
+        const after = ALL_SYNS.some(o => o !== syn && !isArabic(o) && synAt(low.slice(idx + syn.length), o) !== -1);
+        const words = nx.trim().split(/\s+/);
+        if ((before || after) && words.length >= 2) nx = before ? words.slice(1).join(' ') : words[0];
         rest = cleanValue(cutAtLabel(nx));
       }
       if (rest && rest.length <= 70) return rest;
@@ -1977,7 +1990,7 @@ function extractDetails(rawText, type) {
   (flat.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) || []).forEach(v => add('Email', v));
   (flat.match(/(?:\+|00)\d[\d\s-]{8,15}\d/g) || []).forEach(v => add('Phone', v.trim()));
   lines.filter(l => /mark|total|score|obtained/i.test(l)).forEach(l => { const m = l.match(/\b(\d{1,4})\s*\/\s*(\d{2,4})\b/); if (m && !DATE_RE.test(m[0])) add('Marks', `${m[1]} / ${m[2]}`); DATE_RE.lastIndex = 0; });
-  (flat.match(DATE_RE) || []).forEach(v => add('Date', v));
+  (flat.match(DATE_RE) || []).filter(v => parseDate(v)).forEach(v => add('Date', v));
   (flat.match(/\b[A-Z]{0,3}\d[\d-]{5,}\d\b/g) || []).forEach(v => add('Number', v));
   return { fields, extras: extras.slice(0, 16) };
 }
