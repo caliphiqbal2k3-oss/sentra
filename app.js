@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.3.1';
+const VERSION = '2.3.2';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1394,10 +1394,10 @@ function cropCard(src, title) {
       <div class="wcacts"><button class="ghostbtn" data-c="all">Use whole photo</button><button class="bigbtn" data-c="ok">Use this</button></div>`;
     document.body.appendChild(o);
     const area = $('.wcarea', o), cv = $('.wcimg', o), path = $('.wcq path', o), lp = $('.wloupe', o), lx = lp.getContext('2d');
-    const RP = roundedCardPath();
+    const RP = roundedCardPath(10);
     let img = src, pts, scale = 1, ox = 0, oy = 0;
     const layout = () => {
-      const W = area.clientWidth, H = area.clientHeight; scale = Math.min(W / img.width, H / img.height);
+      const W = area.clientWidth, H = area.clientHeight, PAD = 28; scale = Math.min((W - PAD * 2) / img.width, (H - PAD * 2) / img.height);
       const dw = img.width * scale, dh = img.height * scale; ox = (W - dw) / 2; oy = (H - dh) / 2;
       cv.width = Math.round(dw * (devicePixelRatio || 1)); cv.height = Math.round(dh * (devicePixelRatio || 1));
       Object.assign(cv.style, { left: ox + 'px', top: oy + 'px', width: dw + 'px', height: dh + 'px' });
@@ -1408,20 +1408,29 @@ function cropCard(src, title) {
     const toScreen = (x, y) => [ox + x * scale, oy + y * scale];
     const draw = () => {
       for (let i = 0; i < 4; i++) { const [x, y] = toScreen(pts[i * 2], pts[i * 2 + 1]); const hd = $(`[data-h="${i}"]`, o); hd.style.left = x + 'px'; hd.style.top = y + 'px'; }
-      const [a, b, c, d, e, f, g, h] = squareToQuad(pts);
-      path.setAttribute('d', RP.map(([u, v], i) => { const w = g * u + h * v + 1; const [x, y] = toScreen((a * u + b * v + c) / w, (d * u + e * v + f) / w); return (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1); }).join(' ') + 'Z');
+      shape = outline();
+      path.setAttribute('d', shape.map(([x, y], i) => (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1)).join(' ') + 'Z');
     };
+    let shape = [];
+    const outline = () => { const [a, b, c, d, e, f, g, h] = squareToQuad(pts); return RP.map(([u, v]) => { const w = g * u + h * v + 1; return toScreen((a * u + b * v + c) / w, (d * u + e * v + f) / w); }); };
     const loupe = (i) => {
       if (i < 0) { lp.classList.remove('on'); return; }
       const px = pts[i * 2], py = pts[i * 2 + 1], [sx, sy] = toScreen(px, py);
-      const Z = 3, half = 150 / (scale * Z); // 150 css px radius shown at 3x
+      const Z = 3, K = 2; // 3x zoom; the loupe canvas has 2 pixels per screen point
+      const half = 75 / (Z * scale); // image pixels from the centre to the loupe edge
       lx.clearRect(0, 0, 300, 300); lx.save(); lx.beginPath(); lx.arc(150, 150, 150, 0, Math.PI * 2); lx.clip();
-      lx.fillStyle = '#111'; lx.fillRect(0, 0, 300, 300);
-      lx.imageSmoothingQuality = 'high'; lx.drawImage(img, px - half, py - half, half * 2, half * 2, 0, 0, 300, 300);
-      lx.strokeStyle = 'rgba(0,0,0,.55)'; lx.lineWidth = 5; lx.beginPath(); lx.moveTo(150, 112); lx.lineTo(150, 188); lx.moveTo(112, 150); lx.lineTo(188, 150); lx.stroke();
-      lx.strokeStyle = '#F1D27E'; lx.lineWidth = 2.5; lx.stroke(); lx.restore();
-      const top = sy - 170 < 0 ? sy + 40 : sy - 170;
-      Object.assign(lp.style, { left: Math.max(0, Math.min(area.clientWidth - 150, sx - 75)) + 'px', top: top + 'px' });
+      lx.fillStyle = '#3A403C'; lx.fillRect(0, 0, 300, 300);
+      // iPhone draws nothing if the area asked for goes past the photo, so only ask for the part inside it
+      const x0 = Math.max(0, px - half), y0 = Math.max(0, py - half), x1 = Math.min(img.width, px + half), y1 = Math.min(img.height, py + half);
+      if (x1 > x0 && y1 > y0) { const k = 300 / (half * 2); lx.imageSmoothingQuality = 'high'; lx.drawImage(img, x0, y0, x1 - x0, y1 - y0, (x0 - (px - half)) * k, (y0 - (py - half)) * k, (x1 - x0) * k, (y1 - y0) * k); }
+      // the gold line, so you can see it against the card's edge
+      const map = ([x, y]) => [(x - sx) * Z * K + 150, (y - sy) * Z * K + 150];
+      lx.beginPath(); shape.forEach((p, j) => { const [x, y] = map(p); j ? lx.lineTo(x, y) : lx.moveTo(x, y); }); lx.closePath();
+      lx.lineJoin = 'round'; lx.strokeStyle = 'rgba(0,0,0,.65)'; lx.lineWidth = 7; lx.stroke(); lx.strokeStyle = '#F1D27E'; lx.lineWidth = 3; lx.stroke();
+      lx.beginPath(); lx.arc(150, 150, 5, 0, Math.PI * 2); lx.fillStyle = '#F1D27E'; lx.fill(); lx.lineWidth = 2; lx.strokeStyle = 'rgba(0,0,0,.7)'; lx.stroke();
+      lx.restore();
+      const W = area.clientWidth, below = sy - 230 < 0;
+      Object.assign(lp.style, { left: Math.max(4, Math.min(W - 154, sx - 75)) + 'px', top: (below ? sy + 70 : sy - 230) + 'px' });
       lp.classList.add('on');
     };
     let drag = -1, grab = [0, 0];

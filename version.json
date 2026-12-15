@@ -1,1 +1,1 @@
-{ "version": "2.3.1", "notes": "Adding no longer fails on the first try; card corners are rounded and you can zoom in on them while straightening a card." }
+{ "version": "2.3.2", "notes": "The zoom circle now shows the gold line, so you can line it up with the edge of the card." }
