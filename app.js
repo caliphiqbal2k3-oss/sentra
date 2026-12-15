@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1460,6 +1460,8 @@ function cropCard(src, title) {
       lp.classList.add('on');
     };
     let drag = -1, grab = [0, 0];
+    o.addEventListener('contextmenu', (e) => e.preventDefault());
+    o.addEventListener('selectstart', (e) => e.preventDefault());
     area.addEventListener('pointerdown', (e) => {
       const r = area.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
       let best = -1, bd = 56; for (let i = 0; i < 4; i++) { const [x, y] = toScreen(pts[i * 2], pts[i * 2 + 1]); const d = Math.hypot(x - px, y - py); if (d < bd) { bd = d; best = i; } }
