@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.3.2';
+const VERSION = '2.4.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1182,7 +1182,7 @@ function renderHome() {
   setupCarousel(); countUp();
 }
 /* ---- wallet: cards kept as photos (front on top, back underneath) in a Wallet folder ---- */
-const CARD_W = 1012, CARD_H = 638;
+const CARD_W = 1600, CARD_H = 1009; // sharp enough to zoom into small text
 const WLAST = 'sentra.wlast';
 const walletCards = () => (S.walletId && S.files[S.walletId] ? S.files[S.walletId] : []).map(f => ({ ...f, _sec: S.walletId }));
 const cardName = (f) => (f.name || 'Card').replace(/\.(jpe?g|png|webp|heic)$/i, '');
@@ -1307,17 +1307,43 @@ async function ensureWallet() {
   const f = await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'Wallet', mimeType: FOLDER, parents: [ROOT_ID], properties: { sentraWallet: '1' } });
   S.walletId = f.id; S.files[f.id] = []; await saveListing(); return f.id;
 }
+const walletDocs = () => allFiles().filter(f => f._sec !== S.walletId && ['img', 'pdf'].includes(kindOf(f)));
+function pickDocument() {
+  return new Promise(res => {
+    const docs = walletDocs().sort((a, b) => a.name.localeCompare(b.name));
+    const rows = (q) => { const l = q ? docs.filter(f => (f.name + ' ' + folderPath(f._sec)).toLowerCase().includes(q.toLowerCase())) : docs;
+      return l.map(f => `<button class="opt docpick" data-a="pick:${f.id}">${thumbBox(f, 'ic')}<span class="dm"><b>${esc(f.name.replace(/\.[a-z0-9]{2,4}$/i, ''))}</b><small>${esc(folderPath(f._sec) || sectionName(f._sec))}</small></span></button>`).join('') || '<p class="note">Nothing found.</p>'; };
+    const bd = sheet(`<h3>Choose a document</h3><p class="sub">A photo or PDF of the card. A 2-page PDF gives the front and the back.</p>
+      <div class="field"><input id="dq" type="search" placeholder="Search your documents" autocomplete="off"></div><div class="docrows">${rows('')}</div>`,
+    (a) => { if (a.startsWith('pick:')) { const f = findFile(a.slice(5)); closeSheet(); res(f); } });
+    const q = $('#dq', bd); q.addEventListener('input', () => { $('.docrows', bd).innerHTML = rows(q.value.trim()); loadThumbs(); });
+    loadThumbs();
+  });
+}
+async function sideCanvases(choice) {
+  // returns one canvas (a photo) or up to two (a PDF: front and back)
+  if (choice.kind === 'doc') {
+    toast('Opening the document…');
+    const blob = await download(choice.doc);
+    if ((blob.type || '').includes('pdf') || kindOf(choice.doc) === 'pdf') return pdfPages(blob);
+    return [await fileCanvas(blob)];
+  }
+  if (choice.kind === 'pdf') { toast('Opening the PDF…'); return pdfPages(choice.file); }
+  return [await fileCanvas(choice.file)];
+}
 function sourceSheet(title, sub, canSkip) {
   return new Promise(res => {
     sheet(`<h3>${esc(title)}</h3><p class="sub">${esc(sub)}</p>
       <button class="opt" data-a="cam"><span class="oi">${ico('camera')}</span>Take a photo</button>
       <button class="opt" data-a="lib"><span class="oi">${ico('image')}</span>Choose a photo</button>
+      ${walletDocs().length ? `<button class="opt" data-a="doc"><span class="oi">${ico('folder')}</span>From your documents</button>` : ''}
       ${canSkip === 'pdf' ? `<button class="opt" data-a="pdf"><span class="oi">${ico('pdf')}</span>From a PDF<span class="v">page 1 front, page 2 back</span></button>` : ''}
       ${canSkip === true ? `<button class="opt" data-a="skip"><span class="oi">${ico('right')}</span>Skip — this card has no back</button>` : ''}`,
     (a) => {
       if (a === 'close' || !a) return res(null);
       closeSheet();
       if (a === 'skip') return res('skip');
+      if (a === 'doc') return pickDocument().then(f => res(f ? { kind: 'doc', doc: f } : null));
       const inp = document.createElement('input'); inp.type = 'file';
       inp.accept = a === 'pdf' ? 'application/pdf' : 'image/*';
       if (a === 'cam') inp.capture = 'environment';
@@ -1331,7 +1357,7 @@ async function pdfPages(blob) {
   const out = [];
   for (let i = 1; i <= Math.min(2, pdf.numPages); i++) {
     const page = await pdf.getPage(i); const vp0 = page.getViewport({ scale: 1 });
-    const vp = page.getViewport({ scale: 1800 / Math.max(vp0.width, vp0.height) });
+    const vp = page.getViewport({ scale: 3000 / Math.max(vp0.width, vp0.height) });
     const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
     const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     await page.render({ canvasContext: ctx, viewport: vp }).promise; out.push(c);
@@ -1341,9 +1367,9 @@ async function pdfPages(blob) {
 async function fileCanvas(file) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
   if (!bmp) throw new Error('This photo could not be read');
-  const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const k = Math.min(1, 3000 / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c;
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(bmp, 0, 0, c.width, c.height); return c;
 }
 function rotate90(src) { const c = document.createElement('canvas'); c.width = src.height; c.height = src.width; const x = c.getContext('2d'); x.translate(c.width, 0); x.rotate(Math.PI / 2); x.drawImage(src, 0, 0); return c; }
 function squareToQuad(p) {
@@ -1458,27 +1484,27 @@ function cropCard(src, title) {
     requestAnimationFrame(layout);
   });
 }
-async function addCardFlow(existing) {
+async function addCardFlow(existing, fromDoc) {
   S.picking = Date.now();
   try {
-    const first = await sourceSheet(existing ? 'Retake the front' : 'Add a card', 'Start with the front of the card.', existing ? false : 'pdf');
+    const first = fromDoc ? { kind: 'doc', doc: fromDoc } : await sourceSheet(existing ? 'Retake the front' : 'Add a card', 'Start with the front of the card.', existing ? false : 'pdf');
     if (!first) return;
     let front, back = null;
-    if (first.kind === 'pdf') {
-      toast('Opening the PDF…'); const pages = await pdfPages(first.file);
-      front = await cropCard(pages[0], 'Front'); if (!front) return;
-      if (pages[1]) { back = await cropCard(pages[1], 'Back'); if (!back) return; }
-    } else {
-      front = await cropCard(await fileCanvas(first.file), 'Front'); if (!front) return;
+    const pages = await sideCanvases(first);
+    front = await cropCard(pages[0], 'Front'); if (!front) return;
+    if (pages[1]) { back = await cropCard(pages[1], 'Back'); if (!back) return; }
+    else {
       const second = await sourceSheet('Now the back', 'Take or choose a photo of the back of the card.', true);
       if (!second) return;
-      if (second !== 'skip') { back = await cropCard(await fileCanvas(second.file), 'Back'); if (!back) return; }
+      if (second !== 'skip') { const p2 = await sideCanvases(second); back = await cropCard(p2[0], 'Back'); if (!back) return; }
     }
-    const name = existing ? cardName(existing) : await ask('Name this card', { placeholder: 'e.g. Emirates ID', ok: 'Save' });
+    const srcDoc = first.kind === 'doc' ? first.doc : null;
+    const guess = srcDoc ? srcDoc.name.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/\s*\((front|back)\)\s*$/i, '') : '';
+    const name = existing ? cardName(existing) : await ask('Name this card', { value: guess, placeholder: 'e.g. Emirates ID', ok: 'Save' });
     if (!name) return;
     const out = document.createElement('canvas'); out.width = CARD_W; out.height = back ? CARD_H * 2 : CARD_H;
     const x = out.getContext('2d'); x.drawImage(front, 0, 0); if (back) x.drawImage(back, 0, CARD_H);
-    const blob = await new Promise(r => out.toBlob(r, 'image/jpeg', 0.88));
+    const blob = await new Promise(r => out.toBlob(r, 'image/jpeg', 0.92));
     toast('Saving the card…');
     let u;
     const queueIt = async () => {
@@ -1728,6 +1754,7 @@ function fileMenu(f) {
     ${sh ? '' : o('share', 'users', 'Share with someone…')}
     ${c.canDownload ? o('send', 'send', 'Send to someone') : ''}
     ${(!sh || c.canRename) ? o('rename', 'edit', 'Rename') : ''}
+    ${!sh && f._sec !== S.walletId && ['img', 'pdf'].includes(kindOf(f)) ? o('towallet', 'cards', 'Add to wallet') : ''}
     ${sh ? '' : o('move', 'move', 'Move to another category')}
     ${c.canDownload ? o('copy', 'copy', sh ? 'Copy to my categories' : 'Copy to another category') : ''}
     ${c.canDownload ? o('offline', 'download', S.offlineIds.has(f.id) ? 'Saved on this phone ✓' : 'Save on this phone') : ''}
@@ -1737,6 +1764,7 @@ function fileMenu(f) {
       closeSheet();
       try {
         if (a === 'open') return openFile(f);
+        if (a === 'towallet') { closeViewer(); return addCardFlow(null, f); }
         if (a === 'details') { if (!readProps(f).type) return readFlow(f); return $('.viewer') ? null : openFile(f); }
         if (a === 'send') return sendFlow(f);
         if (a === 'share') return shareSheet({ item: f });
