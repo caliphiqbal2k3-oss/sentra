@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.4.3';
+const VERSION = '2.5.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1010,6 +1010,18 @@ function statusLine() {
   else return '';
   return `<div class="status"><span class="dot ${cls}">${ico(icon)}</span>${esc(text)}</div>`;
 }
+// small sync state on the refresh button: a coloured dot and a word or time under it
+function syncBadge() {
+  const when = S.listedAt ? new Date(S.listedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  let cls = '', word = '';
+  if (!navigator.onLine) { cls = 'off'; word = 'Offline'; }
+  else if (S.loading) { cls = 'sync'; word = 'Syncing'; }
+  else if (!token()) { cls = 'off'; word = 'Not connected'; }
+  else if (S.syncError) { cls = 'fail'; word = 'Failed'; }
+  else if (S.listedAt) { cls = 'ok'; word = when; }
+  const label = { ok: 'Synced with Google Drive at ' + when, fail: 'Sync failed, tap to try again', off: word, sync: 'Syncing with Google Drive' }[cls] || 'Refresh';
+  return `<button class="iconbtn${S.loading ? ' spinning' : ''}" data-act="refresh" aria-label="${esc(label)}">${ico('refresh')}${cls ? `<span class="sdot ${cls}"></span>` : ''}</button>${word ? `<small class="stime ${cls}">${esc(word)}</small>` : ''}`;
+}
 function signInBanner() {
   if (token() || !navigator.onLine) return '';
   const first = !localStorage.getItem(LS.consented);
@@ -1091,7 +1103,7 @@ const me_ = () => JSON.parse(localStorage.getItem(LS.user) || 'null') || {};
 const initial = () => esc(((me_().name || me_().email || 'S').trim()[0] || 'S').toUpperCase());
 function greeting(exp) {
   const h = new Date().getHours();
-  const part = h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  const part = h < 5 || h >= 21 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   const first = (me_().name || '').split(' ')[0];
   const soon = exp.length;
   const line = !allFiles().length ? 'Your private<br>document vault.' : soon ? `${soon} document${soon === 1 ? ' is' : 's are'}<br>expiring soon.` : 'Everything is safe<br>and in order.';
@@ -1139,7 +1151,7 @@ function countUp() {
 }
 function homeHeader() {
   return `<div class="topbar homebar"><div class="brandmark"><img src="icons/emblem-128.png?v=${VERSION}" alt=""><span>SENTRA</span></div>
-    <button class="iconbtn${S.loading ? ' spinning' : ''}" data-act="refresh" aria-label="Refresh">${ico('refresh')}</button><button class="avbtn" data-act="settings" aria-label="Settings">${initial()}</button></div>`;
+    <span class="rwrap">${syncBadge()}</span><button class="avbtn" data-act="settings" aria-label="Settings">${initial()}</button></div>`;
 }
 function renderHome() {
   let body;
@@ -1177,7 +1189,7 @@ function renderHome() {
   APP_SCREEN = `<div class="screen">${homeHeader()}
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}
       ${greeting(exp)}${walletHome()}${expiryCard(exp)}
-      <div style="height:14px"></div>${statusLine()}
+      <div style="height:6px"></div>
       ${body}</div>${bottomNav('home')}</div>`;
   setupCarousel(); countUp();
 }
