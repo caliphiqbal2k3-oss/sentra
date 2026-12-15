@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -70,6 +70,31 @@ const P = {
   right: '<path d="m9 6 6 6-6 6"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  car: '<path d="M5 16l1.5-5.2A2 2 0 0 1 8.4 9.3h7.2a2 2 0 0 1 1.9 1.5L19 16"/><path d="M3.5 16h17v3h-17z"/><circle cx="7.5" cy="17.5" r="1"/><circle cx="16.5" cy="17.5" r="1"/>',
+  house: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  paw: '<circle cx="7" cy="9" r="1.8"/><circle cx="11" cy="6" r="1.8"/><circle cx="15" cy="7" r="1.8"/><circle cx="18" cy="11" r="1.8"/><path d="M8 17c0-3 2.2-5 4.5-5S17 14 17 17c0 2-2 2.5-4.5 2.5S8 19 8 17z"/>',
+  baby: '<circle cx="12" cy="9" r="5"/><path d="M10 9h.01M14 9h.01M10.5 11.2c.8.6 2.2.6 3 0"/><path d="M7 21c.5-3 2.5-5 5-5s4.5 2 5 5"/>',
+  gym: '<path d="M6 8v8M18 8v8M3 10v4M21 10v4M6 12h12"/>',
+  briefcase: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5h6v2M3 12h18"/>',
+  shield: '<path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/>',
+  flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"/>',
+  gift: '<rect x="3" y="9" width="18" height="12" rx="2"/><path d="M3 13h18M12 9v12M12 9c-1.5-3-5-3.5-5-1s3 1 5 1c2 0 5 1.5 5-1s-3.5-2-5 1z"/>',
+  heart: '<path d="M12 20s-7.5-4.5-7.5-10A4.2 4.2 0 0 1 12 7.6 4.2 4.2 0 0 1 19.5 10c0 5.5-7.5 10-7.5 10z"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5M8 7h7"/>',
+  building: '<rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2M10 21v-3h4v3"/>',
+  pill: '<rect x="3" y="9" width="18" height="6" rx="3" transform="rotate(-45 12 12)"/><path d="m8.5 8.5 7 7"/>',
+  wallet: '<path d="M4 7a2 2 0 0 1 2-2h12v4"/><rect x="3" y="8" width="18" height="12" rx="2.5"/><path d="M16 14h2"/>',
+  bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
+  tool: '<path d="M14.5 6.5a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3l7.5-7.5"/><path d="M14.5 6.5 17 4l3 3-2.5 2.5"/>',
+  cart: '<circle cx="9" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/><path d="M3 4h2.5l2.2 11h10.6l2-8H6.3"/>',
+  ring: '<circle cx="12" cy="14" r="6"/><path d="m9 4 3 3 3-3"/>',
+  music: '<path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
+  trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 14v4M8 21h8"/>',
+  laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 19h18"/>',
+  contract: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17c1-1.5 2-1.5 3 0s2 1.5 3 0"/>',
   inbox: '<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/>',
   bank: '<path d="M3 21h18M4 10h16M12 3l8 5H4z"/><path d="M6 10v8M10 10v8M14 10v8M18 10v8"/>',
   cap: '<path d="M22 9 12 4 2 9l10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5M22 9v6"/>',
@@ -126,25 +151,46 @@ function fileIcon(f) {
 
 // category look: icon, colour and soft background (by section name)
 const CATS = [
-  [/pakistan/i, '🇵🇰', '#269B63', '#EAF7EF'], [/uae|emirates/i, '🇦🇪', '#D95A5A', '#FFF0F0'],
-  [/school/i, 'school', '#4387E8', '#EDF4FF'], [/college/i, 'cap', '#7657E8', '#F1ECFF'], [/universit/i, 'award', '#C69A3A', '#FFF8E7'],
-  [/bank/i, 'bank', '#2878F0', '#E8F2FF'], [/health|medical/i, 'health', '#20BFAF', '#E6FAF7'], [/family/i, 'users', '#F16B91', '#FFF0F5'],
-  [/password/i, 'key', '#9060D8', '#F3EDFF'], [/photo/i, 'image', '#20AFCB', '#E8F9FC'], [/travel/i, 'plane', '#38A7E8', '#EAF7FF'],
-  [/^id |identity|id doc/i, 'idcard', '#D95A5A', '#FFF0F0'], [/education/i, 'cap', '#7657E8', '#F1ECFF'],
-  [/other/i, 'folder', '#F0A34A', '#FFF5E8'], [/^unsorted$/i, 'inbox', '#64748B', '#EEF2F7'],
+  [/pakistan|\bpak\b/i, '🇵🇰'], [/\buae\b|emirates|dubai|sharjah|abu dhabi/i, '🇦🇪'], [/countr|abroad|foreign|nationalit/i, 'globe'],
+  [/^id\b|\bids\b|identity|id doc|personal|passport|cnic/i, 'idcard'], [/visa|residen|immigra/i, 'idcard'],
+  [/school/i, 'school'], [/college|education|course|exam|result|degree|transcript/i, 'cap'], [/universit/i, 'award'],
+  [/certif|award|achiev/i, 'trophy'], [/bank|account|finance|money|salary|payslip/i, 'bank'], [/tax|vat/i, 'receipt'],
+  [/bill|utilit|electric|dewa|water/i, 'bolt'], [/receipt|invoice|purchase|shopping/i, 'receipt'], [/warrant|guarantee|repair/i, 'tool'],
+  [/insur/i, 'shield'], [/health|medical|hospital|clinic|doctor|vaccin/i, 'health'], [/medicine|prescri|pharma/i, 'pill'],
+  [/car|vehicle|driv|licen[cs]e|mulkiya|traffic/i, 'car'], [/house|home|rent|lease|tenan|ejari|apartment|propert|flat\b/i, 'house'],
+  [/work|job|employ|career|offer|company|office|business/i, 'briefcase'], [/contract|agreement|legal|court|lawyer/i, 'contract'],
+  [/travel|flight|ticket|trip|hotel|booking/i, 'plane'], [/family|parents|relative/i, 'users'], [/kid|child|baby|son\b|daughter/i, 'baby'],
+  [/marri|wedding|nikah/i, 'ring'], [/pet|dog|cat\b/i, 'paw'], [/gym|fitness|sport/i, 'gym'], [/gift|voucher/i, 'gift'],
+  [/password|login|secret/i, 'key'], [/photo|picture|scan/i, 'image'], [/book|library|notes/i, 'book'], [/music/i, 'music'],
+  [/tech|device|laptop|phone|electronic/i, 'laptop'], [/card|wallet/i, 'wallet'], [/building|government|ministry|embassy|consulate/i, 'building'],
+  [/favou?rite|important/i, 'star'], [/love|personal letter/i, 'heart'], [/^unsorted$/i, 'inbox'],
 ];
-const EXTRA = [['#2878F0', '#E8F2FF'], ['#7657E8', '#F1ECFF'], ['#20BFAF', '#E6FAF7'], ['#F16B91', '#FFF0F5'], ['#F0A34A', '#FFF5E8'], ['#38A7E8', '#EAF7FF']];
-function catLook(name) {
-  const hit = CATS.find(([r]) => r.test(name));
-  if (hit) return { icon: hit[1], c: hit[2], cb: hit[3] };
-  let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  const [c, cb] = EXTRA[h % EXTRA.length];
-  return { icon: 'folder', c, cb };
+const ICON_CHOICES = ['idcard', 'flag', 'globe', 'cap', 'award', 'school', 'trophy', 'bank', 'wallet', 'receipt', 'bolt', 'shield', 'health', 'pill', 'car', 'house', 'briefcase', 'contract', 'building', 'plane', 'users', 'baby', 'ring', 'paw', 'gym', 'gift', 'key', 'image', 'book', 'laptop', 'tool', 'cart', 'music', 'star', 'heart', 'folder'];
+function iconOfId(id) { const s = S.sections.find(x => x.id === id) || (typeof folderById === 'function' && folderById(id)); return s && s.icon; }
+function catLook(name, id) {
+  const own = id && iconOfId(id);
+  if (own && P[own]) return { icon: own };
+  const hit = CATS.find(([r]) => r.test(name || ''));
+  if (hit) return { icon: hit[1] };
+  return { icon: null, mono: ((name || '?').trim().match(/[A-Za-z0-9؀-ۿ]/) || ['?'])[0].toUpperCase() };
 }
-function catIcon(name) {
-  const l = catLook(name);
-  const inner = P[l.icon] ? ico(l.icon) : `<span>${l.icon}</span>`;
-  return { html: `<span class="cic" style="--c:${l.c};--cb:${l.cb}">${inner}</span>`, style: `--c:${l.c};--cb:${l.cb}` };
+function catIcon(name, id) {
+  const l = catLook(name, id);
+  const inner = l.icon ? (P[l.icon] ? ico(l.icon) : `<span class="emo">${l.icon}</span>`) : `<span class="mono">${esc(l.mono)}</span>`;
+  return { html: `<span class="cic">${inner}</span>`, style: '' };
+}
+function iconPicker(title, current) {
+  return new Promise(res => {
+    sheet(`<h3>${esc(title)}</h3><p class="sub">Pick an icon for this category.</p>
+      <div class="icongrid">${ICON_CHOICES.map(k => `<button class="${k === current ? 'on' : ''}" data-a="i:${k}" aria-label="${k}">${ico(k)}</button>`).join('')}</div>
+      <div class="row"><button data-a="auto">Automatic</button><button class="primary" data-a="close">Done</button></div>`,
+      (a) => { if (a.startsWith('i:')) { closeSheet(); res(a.slice(2)); } else if (a === 'auto') { closeSheet(); res(''); } else res(null); });
+  });
+}
+async function setCatIcon(id, key) {
+  await driveJSON(`${API}/files/${id}?fields=id`, 'PATCH', { properties: { sentraIcon: key || null } });
+  const s = S.sections.find(x => x.id === id) || folderById(id); if (s) s.icon = key || undefined;
+  await saveListing(); render();
 }
 const sectionEmoji = (name) => catIcon(name).html; // kept for older calls
 
@@ -338,7 +384,7 @@ async function refreshAll(silent = false) {
     } catch (e) { if (e instanceof AuthError) throw e; S.codeCheckFailed = true; }
     if (gateState()) render();
     const children = await listChildren(ROOT_ID);
-    S.sections = children.filter(c => c.mimeType === FOLDER).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1' }));
+    S.sections = children.filter(c => c.mimeType === FOLDER).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1', icon: (c.properties || {}).sentraIcon || undefined }));
     const loose = children.filter(c => c.mimeType !== FOLDER);
     const files = {}, folders = [];
     // categories can hold folders, and folders can hold folders (up to 4 levels)
@@ -347,7 +393,7 @@ async function refreshAll(silent = false) {
       files[id] = kids.filter(k => k.mimeType !== FOLDER);
       if (depth >= 4) return;
       const subs = kids.filter(k => k.mimeType === FOLDER);
-      subs.forEach(k => folders.push({ id: k.id, name: k.name, parent: id, shared: !!k.shared, viewOnly: (k.properties || {}).sentraViewOnly === '1' }));
+      subs.forEach(k => folders.push({ id: k.id, name: k.name, parent: id, shared: !!k.shared, viewOnly: (k.properties || {}).sentraViewOnly === '1', icon: (k.properties || {}).sentraIcon || undefined }));
       await Promise.all(subs.map(k => walk(k.id, depth + 1)));
     };
     await Promise.all(S.sections.map(s => walk(s.id, 1)));
@@ -883,7 +929,7 @@ function confirmBox(title, text, okLabel = 'Delete', cls = 'danger') {
 function pickSection(title, excludeId) {
   return new Promise(res => {
     const tree = (id, depth) => subFolders(id).map(f => (f.id === excludeId ? '' : `<button class="opt sub" data-a="s" data-id="${f.id}" style="padding-left:${14 + depth * 22}px"><span class="oi">${ico('folder')}</span>${esc(f.name)}</button>`) + tree(f.id, depth + 1)).join('');
-    const opts = S.sections.map(s => (s.id === excludeId ? `<div class="opt here">${catIcon(s.name).html}${esc(s.name)}<span class="v">here now</span></div>` : `<button class="opt" data-a="s" data-id="${s.id}">${catIcon(s.name).html}${esc(s.name)}</button>`) + tree(s.id, 1)).join('');
+    const opts = S.sections.map(s => (s.id === excludeId ? `<div class="opt here">${catIcon(s.name, s.id).html}${esc(s.name)}<span class="v">here now</span></div>` : `<button class="opt" data-a="s" data-id="${s.id}">${catIcon(s.name, s.id).html}${esc(s.name)}</button>`) + tree(s.id, 1)).join('');
     const bd = sheet(`<h3>${esc(title)}</h3>${opts}`, (a, b) => { if (a === 's') { closeSheet(); res(b.dataset.id); } });
     bd.addEventListener('click', e => { if (e.target === bd) res(null); });
   });
@@ -1086,20 +1132,20 @@ function renderHome() {
     const total = allFiles().length;
     const head = `<div class="headrow"><h3>Categories</h3><span style="display:flex;align-items:center;gap:10px"><span class="cnt"><span data-count="${total}">${total}</span> document${total === 1 ? '' : 's'}</span>${viewToggle('homeView', hv)}</span></div>`;
     if (hv === 'list') {
-      body = head + `<div class="list">${items.map(c => `<div class="file secrow" data-sec-open="${c.id}">${catIcon(c.name).html}
+      body = head + `<div class="list">${items.map(c => `<div class="file secrow" data-sec-open="${c.id}">${catIcon(c.name, c.id).html}
           <div class="meta"><div class="t">${esc(c.name)}</div><div class="s">${c.n ? c.n + ' document' + (c.n === 1 ? '' : 's') : 'Empty'}</div></div><span class="chev">${ico('right')}</span></div>`).join('')}
         <button class="file secrow addrow" data-act="newsec"><span class="cic">${ico('plus')}</span><div class="meta"><div class="t">New category</div></div></button></div>`;
     } else if (hv === 'small') {
-      body = head + `<div class="smallgrid">${items.map(c => `<button class="ssec" data-sec-open="${c.id}">${catIcon(c.name).html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n}</span></button>`).join('')}
+      body = head + `<div class="smallgrid">${items.map(c => `<button class="ssec" data-sec-open="${c.id}">${catIcon(c.name, c.id).html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n}</span></button>`).join('')}
         <button class="ssec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New</span></button></div>`;
     } else if (hv === 'carousel') {
       body = head + `<div class="carousel" id="carousel">${items.map(c => `
-        <button class="csec" data-sec-open="${c.id}"><span class="cglow"></span>${catIcon(c.name).html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n} document${c.n === 1 ? '' : 's'}</span><span class="open">Open ${ico('right')}</span></button>`).join('')}
+        <button class="csec" data-sec-open="${c.id}"><span class="cglow"></span>${catIcon(c.name, c.id).html}<span class="nm">${esc(c.name)}</span><span class="ct">${c.n} document${c.n === 1 ? '' : 's'}</span><span class="open">Open ${ico('right')}</span></button>`).join('')}
         <button class="csec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New category</span></button></div>
         <div class="cdots" id="cdots">${items.concat([0]).map((_, i) => `<i data-i="${i}"></i>`).join('')}</div>`;
     } else {
       body = head + `<div class="grid">${items.map(c => `
-        <button class="sec" data-sec-open="${c.id}">${catIcon(c.name).html}${c.shared ? `<span class="shb" title="Shared">${ico('users')}</span>` : ''}
+        <button class="sec" data-sec-open="${c.id}">${catIcon(c.name, c.id).html}${c.shared ? `<span class="shb" title="Shared">${ico('users')}</span>` : ''}
           <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${c.n ? c.n + ' document' + (c.n === 1 ? '' : 's') : 'Empty'}</div></span></button>`).join('')}
         <button class="sec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New category</span></button></div>`;
     }
@@ -1397,12 +1443,14 @@ function sectionMenu(id) {
     <button class="opt" data-a="share"><span class="oi">${ico('users')}</span>Share ${word}…</button>
     <button class="opt" data-a="readall"><span class="oi">${ico('scan')}</span>Read documents…</button>
     <button class="opt" data-a="rename"><span class="oi">${ico('edit')}</span>Rename ${word}</button>
+    <button class="opt" data-a="icon"><span class="oi">${ico('image')}</span>Change icon</button>
     ${fd ? `<button class="opt" data-a="moveto"><span class="oi">${ico('move')}</span>Move folder…</button>` : ''}
     <button class="opt danger" data-a="delete"><span class="oi">${ico('trash')}</span>Delete ${word}</button>`,
     async (a) => {
       closeSheet();
       try {
         if (a === 'readall') return readPicker(id);
+        if (a === 'icon') { const k = await iconPicker(`Icon for “${name}”`, catLook(name, id).icon); if (k !== null) { await setCatIcon(id, k); toast('Icon changed'); } return; }
         if (a === 'share') { const sec = S.sections.find(x => x.id === id) || fd || {}; return shareSheet({ item: { id, name, mimeType: FOLDER, properties: sec.viewOnly ? { sentraViewOnly: '1' } : {} } }); }
         if (a === 'rename') {
           const n = await ask(`Rename ${word}`, { value: name }); if (!n || n === name) return;
@@ -1692,7 +1740,10 @@ document.addEventListener('click', async (e) => {
     if (act === 'newsec') {
       const n = await ask('New category', { placeholder: 'e.g. Car Documents', ok: 'Create' }); if (!n) return;
       const f = await createFolder(n); S.sections.push({ id: f.id, name: f.name }); S.sections.sort((x, y) => x.name.localeCompare(y.name));
-      S.files[f.id] = []; await saveListing(); toast('Category created'); return render();
+      S.files[f.id] = []; await saveListing(); render();
+      const k = await iconPicker(`Icon for “${n}”`, catLook(n).icon);
+      if (k) await setCatIcon(f.id, k).catch(handleErr);
+      return toast('Category created');
     }
     if (act === 'locknow') return lockNow();
     if (act === 'changepin') return changePin();
@@ -2376,7 +2427,7 @@ function catAccess(c) {
 }
 const accLabel = (k) => k === 'mixed' ? 'Mixed access' : LEVELS[k].label;
 function sharedCards(cats) {
-  return `<div class="grid">${cats.map(c => { const l = catIcon(c.name); const n = (S.sfiles[c.id] || []).length; const a = catAccess(c); return `
+  return `<div class="grid">${cats.map(c => { const l = catIcon(c.name, c.id); const n = (S.sfiles[c.id] || []).length; const a = catAccess(c); return `
     <button class="sec" style="${l.style}" data-shared-open="${c.id}">${l.html}
       <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${n} document${n === 1 ? '' : 's'}</div><span class="acc ${a} short">${{ view: 'View only', download: 'Download', edit: 'Can edit', mixed: 'Mixed' }[a]}</span></span></button>`; }).join('')}</div>`;
 }
@@ -2642,7 +2693,7 @@ function renderFriend() {
   const info = friendInfo()[email] || {};
   const owner = isOwnerOfApp();
   const nameOf = (it) => it.id === ROOT_ID ? 'Everything in SENTRA' : it.name;
-  const iconOf = (it) => it.id === ROOT_ID ? `<span class="cic">${ico('checks')}</span>` : it.mimeType === FOLDER ? catIcon(it.name).html : `<span class="ic">${fileIcon(it)}</span>`;
+  const iconOf = (it) => it.id === ROOT_ID ? `<span class="cic">${ico('checks')}</span>` : it.mimeType === FOLDER ? catIcon(it.name, it.id).html : `<span class="ic">${fileIcon(it)}</span>`;
   const fs = friendStatus(email);
   const status = owner && !allowedList().includes(email) ? '<span class="acc warn">Not allowed to sign in yet</span>' : `<span class="acc ${fs[0]}">${fs[1]}</span>`;
   const mine = items === null || items === undefined ? '<div class="spinner"></div>'
