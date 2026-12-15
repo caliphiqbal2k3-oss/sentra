@@ -1,1 +1,1 @@
-{ "version": "2.3.0", "notes": "Wallet: your cards as real cards in a leather wallet on Home — tap to open, tap a card to flip it. Works offline." }
+{ "version": "2.3.1", "notes": "Adding no longer fails on the first try; card corners are rounded and you can zoom in on them while straightening a card." }

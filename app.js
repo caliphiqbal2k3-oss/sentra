@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -301,9 +301,21 @@ function signIn(forceConsent = false, silent = false) {
   else if (forceConsent || !localStorage.getItem(LS.consented)) p.set('prompt', 'consent');
   location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString();
 }
+// iPhone can lose a picked file if the file box is not part of the page, so keep it attached until it is used
+function openPicker(inp, onFiles) {
+  S.picking = Date.now();
+  inp.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(inp);
+  inp.addEventListener('change', () => { const fl = [...(inp.files || [])]; setTimeout(() => inp.remove(), 0); onFiles(fl); }, { once: true });
+  inp.click();
+  setTimeout(() => { if (document.body.contains(inp)) inp.remove(); }, 15 * 60000);
+}
+const busyAdding = () => S.picking && Date.now() - S.picking < 3 * 60000;
+function doneAdding() { S.picking = 0; }
+function reconnectSoon() { if (token() || !navigator.onLine || !AES) return; localStorage.removeItem('sentra.silentAt'); setTimeout(() => { if (!token() && !busyAdding()) silentReconnect(); }, 1800); }
 function silentReconnect() {
   if (token() || !navigator.onLine || !localStorage.getItem(LS.consented) || !AES) return false;
-  if ($('#sheet-root').children.length) return false;
+  if ($('#sheet-root').children.length || busyAdding() || $('.wcrop')) return false;
   const last = Number(localStorage.getItem('sentra.silentAt') || 0);
   if (Date.now() - last < 10 * 60000) return false;
   localStorage.setItem('sentra.silentAt', Date.now());
@@ -532,9 +544,9 @@ function pumpThumbs() {
 
 /* ------------------------------------------------------------------ offline upload queue */
 async function countPending() { S.pending = (await idbKeys('queue').catch(() => [])).length; }
-async function queueUpload(blob, name, parentId) {
+async function queueUpload(blob, name, parentId, replaceId) {
   const { iv, ct } = await seal(await blob.arrayBuffer());
-  await idbPut('queue', Date.now() + '-' + Math.random().toString(16).slice(2), { iv, ct, mime: blob.type, name, parentId });
+  await idbPut('queue', Date.now() + '-' + Math.random().toString(16).slice(2), { iv, ct, mime: blob.type, name, parentId, replaceId });
   await countPending();
 }
 async function flushQueue() {
@@ -545,7 +557,10 @@ async function flushQueue() {
     const rec = await idbGet('queue', k);
     try {
       const blob = new Blob([await open(rec)], { type: rec.mime });
-      const f = await uploadBlob(blob, rec.name, rec.parentId);
+      if (rec.parentId === 'WALLET') rec.parentId = await ensureWallet();
+      const f = rec.replaceId
+        ? await (await gfetch(`${UPLOAD}/files/${rec.replaceId}?uploadType=media&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': rec.mime }, body: blob })).json()
+        : await uploadBlob(blob, rec.name, rec.parentId);
       await cachePut(f, blob).catch(() => {});
       await idbDel('queue', k); n++;
     } catch (e) { if (e instanceof AuthError) break; }
@@ -758,7 +773,7 @@ async function unlockWithFace() {
 }
 function lockNow() {
   AES = null; THUMBS.forEach(u => URL.revokeObjectURL(u)); THUMBS.clear(); thumbQueue = []; sessionStorage.removeItem(SS.key); sessionStorage.removeItem(SS.unlockedAt); sessionStorage.removeItem(SS.codeOk);
-  closeSheet(); closeViewer(); S.route = { name: 'home' }; window.scrollTo(0, 0); renderLock();
+  closeSheet(); closeViewer(); $$('.wcrop').forEach(x => x.remove()); if (typeof CARD_URL !== 'undefined') { CARD_URL.forEach(c => c.url && URL.revokeObjectURL(c.url)); CARD_URL.clear(); } S.route = { name: 'home' }; window.scrollTo(0, 0); renderLock();
 }
 async function resumeFromSession() {
   const k = sessionStorage.getItem(SS.key); const at = Number(sessionStorage.getItem(SS.unlockedAt) || 0);
@@ -772,11 +787,12 @@ async function resumeFromSession() {
 const lockAfterMs = () => Number(localStorage.getItem(LS.lockAfter) ?? 60000);
 document.addEventListener('visibilitychange', () => {
   const redirecting = Date.now() - Number(sessionStorage.getItem(SS.redirecting) || 0) < 120000;
-  if (document.hidden) { if (redirecting) return; sessionStorage.setItem(SS.hiddenAt, Date.now()); if (lockAfterMs() === 0 && AES) lockNow(); }
+  if (document.hidden) { if (redirecting) return; sessionStorage.setItem(SS.hiddenAt, Date.now()); if (lockAfterMs() === 0 && AES && !busyAdding()) lockNow(); }
   else {
     const h = Number(sessionStorage.getItem(SS.hiddenAt) || 0);
     sessionStorage.removeItem(SS.hiddenAt);
-    if (AES && h && Date.now() - h > lockAfterMs()) lockNow();
+    // choosing a photo or using the camera gets a few minutes before the app locks
+    if (AES && h && Date.now() - h > (busyAdding() ? Math.max(lockAfterMs(), 180000) : lockAfterMs())) lockNow();
     else if (AES) silentReconnect();
   }
 });
@@ -1305,8 +1321,7 @@ function sourceSheet(title, sub, canSkip) {
       const inp = document.createElement('input'); inp.type = 'file';
       inp.accept = a === 'pdf' ? 'application/pdf' : 'image/*';
       if (a === 'cam') inp.capture = 'environment';
-      inp.onchange = () => res(inp.files[0] ? { kind: a, file: inp.files[0] } : null);
-      inp.click();
+      openPicker(inp, (fl) => res(fl[0] ? { kind: a, file: fl[0] } : null));
     });
   });
 }
@@ -1356,15 +1371,30 @@ function warpCard(src, pts) {
   }
   octx.putImageData(od, 0, 0); return out;
 }
+const CARD_R = 0.0366; // standard ID-card corner, as a share of the width
+function roundedCardPath(n = 6) {
+  // points around a rounded card, in 0..1 card space
+  const rx = CARD_R, ry = CARD_R * CARD_W / CARD_H, pts = [];
+  const arc = (cx, cy, a0) => { for (let i = 0; i <= n; i++) { const t = a0 + (Math.PI / 2) * (i / n); pts.push([cx + Math.cos(t) * rx, cy + Math.sin(t) * ry]); } };
+  arc(1 - rx, ry, -Math.PI / 2); arc(1 - rx, 1 - ry, 0); arc(rx, 1 - ry, Math.PI / 2); arc(rx, ry, Math.PI);
+  return pts;
+}
+function roundCorners(cv) {
+  const x = cv.getContext('2d'), w = cv.width, h = cv.height, r = CARD_R * w;
+  x.save(); x.fillStyle = '#fff'; x.beginPath(); x.rect(0, 0, w, h);
+  x.moveTo(r, 0); x.arcTo(w, 0, w, h, r); x.arcTo(w, h, 0, h, r); x.arcTo(0, h, 0, 0, r); x.arcTo(0, 0, w, 0, r); x.closePath();
+  x.fill('evenodd'); x.restore(); return cv;
+}
 function cropCard(src, title) {
   return new Promise(res => {
     const o = document.createElement('div'); o.className = 'wcrop';
-    o.innerHTML = `<div class="wcbar"><button class="iconbtn" data-c="cancel" aria-label="Cancel">${ico('x')}</button><b>${esc(title)}</b><button class="iconbtn" data-c="rot" aria-label="Rotate">${ico('refresh')}</button></div>
-      <p class="wcsub">Drag the four gold corners onto the corners of the card</p>
-      <div class="wcarea"><canvas></canvas><svg class="wcq"><polygon/></svg>${[0, 1, 2, 3].map(i => `<span class="wch" data-h="${i}"></span>`).join('')}</div>
+    o.innerHTML = `<div class="wcbar"><button class="wcbtn" data-c="cancel" aria-label="Cancel">${ico('x')}</button><b>${esc(title)}</b><button class="wcbtn" data-c="rot" aria-label="Rotate">${ico('refresh')}</button></div>
+      <p class="wcsub">Drag the gold rings onto the corners of the card</p>
+      <div class="wcarea"><canvas class="wcimg"></canvas><svg class="wcq"><path/></svg>${[0, 1, 2, 3].map(i => `<span class="wch" data-h="${i}"></span>`).join('')}<canvas class="wloupe" width="300" height="300"></canvas></div>
       <div class="wcacts"><button class="ghostbtn" data-c="all">Use whole photo</button><button class="bigbtn" data-c="ok">Use this</button></div>`;
     document.body.appendChild(o);
-    const area = $('.wcarea', o), cv = $('canvas', o), poly = $('polygon', o);
+    const area = $('.wcarea', o), cv = $('.wcimg', o), path = $('.wcq path', o), lp = $('.wloupe', o), lx = lp.getContext('2d');
+    const RP = roundedCardPath();
     let img = src, pts, scale = 1, ox = 0, oy = 0;
     const layout = () => {
       const W = area.clientWidth, H = area.clientHeight; scale = Math.min(W / img.width, H / img.height);
@@ -1372,37 +1402,55 @@ function cropCard(src, title) {
       cv.width = Math.round(dw * (devicePixelRatio || 1)); cv.height = Math.round(dh * (devicePixelRatio || 1));
       Object.assign(cv.style, { left: ox + 'px', top: oy + 'px', width: dw + 'px', height: dh + 'px' });
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-      if (!pts) { const mx = img.width * .08, my = img.height * .08, w = img.width, h = img.height; pts = [mx, my, w - mx, my, w - mx, h - my, mx, h - my]; }
+      if (!pts) { const mx = img.width * .08, w = img.width, h = img.height, cw = w - 2 * mx, ch = Math.min(h * .84, cw / 1.586), my = (h - ch) / 2; pts = [mx, my, w - mx, my, w - mx, my + ch, mx, my + ch]; }
       draw();
     };
+    const toScreen = (x, y) => [ox + x * scale, oy + y * scale];
     const draw = () => {
-      const s = []; for (let i = 0; i < 4; i++) { const x = ox + pts[i * 2] * scale, y = oy + pts[i * 2 + 1] * scale; s.push(x + ',' + y); const hd = $(`[data-h="${i}"]`, o); hd.style.left = x + 'px'; hd.style.top = y + 'px'; }
-      poly.setAttribute('points', s.join(' '));
+      for (let i = 0; i < 4; i++) { const [x, y] = toScreen(pts[i * 2], pts[i * 2 + 1]); const hd = $(`[data-h="${i}"]`, o); hd.style.left = x + 'px'; hd.style.top = y + 'px'; }
+      const [a, b, c, d, e, f, g, h] = squareToQuad(pts);
+      path.setAttribute('d', RP.map(([u, v], i) => { const w = g * u + h * v + 1; const [x, y] = toScreen((a * u + b * v + c) / w, (d * u + e * v + f) / w); return (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1); }).join(' ') + 'Z');
     };
-    let drag = -1;
+    const loupe = (i) => {
+      if (i < 0) { lp.classList.remove('on'); return; }
+      const px = pts[i * 2], py = pts[i * 2 + 1], [sx, sy] = toScreen(px, py);
+      const Z = 3, half = 150 / (scale * Z); // 150 css px radius shown at 3x
+      lx.clearRect(0, 0, 300, 300); lx.save(); lx.beginPath(); lx.arc(150, 150, 150, 0, Math.PI * 2); lx.clip();
+      lx.fillStyle = '#111'; lx.fillRect(0, 0, 300, 300);
+      lx.imageSmoothingQuality = 'high'; lx.drawImage(img, px - half, py - half, half * 2, half * 2, 0, 0, 300, 300);
+      lx.strokeStyle = 'rgba(0,0,0,.55)'; lx.lineWidth = 5; lx.beginPath(); lx.moveTo(150, 112); lx.lineTo(150, 188); lx.moveTo(112, 150); lx.lineTo(188, 150); lx.stroke();
+      lx.strokeStyle = '#F1D27E'; lx.lineWidth = 2.5; lx.stroke(); lx.restore();
+      const top = sy - 170 < 0 ? sy + 40 : sy - 170;
+      Object.assign(lp.style, { left: Math.max(0, Math.min(area.clientWidth - 150, sx - 75)) + 'px', top: top + 'px' });
+      lp.classList.add('on');
+    };
+    let drag = -1, grab = [0, 0];
     area.addEventListener('pointerdown', (e) => {
       const r = area.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-      let best = -1, bd = 60; for (let i = 0; i < 4; i++) { const d = Math.hypot(ox + pts[i * 2] * scale - px, oy + pts[i * 2 + 1] * scale - py); if (d < bd) { bd = d; best = i; } }
-      if (best >= 0) { drag = best; area.setPointerCapture(e.pointerId); e.preventDefault(); }
+      let best = -1, bd = 56; for (let i = 0; i < 4; i++) { const [x, y] = toScreen(pts[i * 2], pts[i * 2 + 1]); const d = Math.hypot(x - px, y - py); if (d < bd) { bd = d; best = i; } }
+      if (best < 0) return;
+      const [x, y] = toScreen(pts[best * 2], pts[best * 2 + 1]); grab = [x - px, y - py];
+      drag = best; area.setPointerCapture(e.pointerId); e.preventDefault(); $(`[data-h="${best}"]`, o).classList.add('on'); loupe(best);
     });
     area.addEventListener('pointermove', (e) => {
       if (drag < 0) return; const r = area.getBoundingClientRect();
-      pts[drag * 2] = Math.max(0, Math.min(img.width, (e.clientX - r.left - ox) / scale));
-      pts[drag * 2 + 1] = Math.max(0, Math.min(img.height, (e.clientY - r.top - oy) / scale)); draw();
+      pts[drag * 2] = Math.max(0, Math.min(img.width, (e.clientX - r.left + grab[0] - ox) / scale));
+      pts[drag * 2 + 1] = Math.max(0, Math.min(img.height, (e.clientY - r.top + grab[1] - oy) / scale)); draw(); loupe(drag);
     });
-    area.addEventListener('pointerup', () => { drag = -1; });
+    const up = () => { if (drag >= 0) $(`[data-h="${drag}"]`, o).classList.remove('on'); drag = -1; loupe(-1); };
+    area.addEventListener('pointerup', up); area.addEventListener('pointercancel', up);
     o.addEventListener('click', (e) => {
       const b = e.target.closest('[data-c]'); if (!b) return;
       if (b.dataset.c === 'cancel') { o.remove(); res(null); }
       if (b.dataset.c === 'rot') { img = rotate90(img); pts = null; layout(); }
-      if (b.dataset.c === 'all') { o.remove(); res(warpCard(img, [0, 0, img.width, 0, img.width, img.height, 0, img.height])); }
-      if (b.dataset.c === 'ok') { b.textContent = 'Straightening…'; setTimeout(() => { const out = warpCard(img, pts); o.remove(); res(out); }, 30); }
+      if (b.dataset.c === 'all') { o.remove(); res(roundCorners(warpCard(img, [0, 0, img.width, 0, img.width, img.height, 0, img.height]))); }
+      if (b.dataset.c === 'ok') { b.textContent = 'Straightening…'; setTimeout(() => { const out = roundCorners(warpCard(img, pts)); o.remove(); res(out); }, 30); }
     });
     requestAnimationFrame(layout);
   });
 }
 async function addCardFlow(existing) {
-  if (!navigator.onLine) return toast('Connect to the internet to add a card');
+  S.picking = Date.now();
   try {
     const first = await sourceSheet(existing ? 'Retake the front' : 'Add a card', 'Start with the front of the card.', existing ? false : 'pdf');
     if (!first) return;
@@ -1424,6 +1472,13 @@ async function addCardFlow(existing) {
     const blob = await new Promise(r => out.toBlob(r, 'image/jpeg', 0.88));
     toast('Saving the card…');
     let u;
+    const queueIt = async () => {
+      await queueUpload(blob, name + '.jpg', existing ? S.walletId : (S.walletId || 'WALLET'), existing ? existing.id : undefined);
+      toast(navigator.onLine ? 'Saved on this phone — uploading to Drive…' : 'Saved on this phone — it will upload when you are online', 3500);
+      closeViewer(); doneAdding(); reconnectSoon(); render();
+    };
+    if (!navigator.onLine || !token()) return queueIt();
+    try {
     if (existing) {
       u = await (await gfetch(`${UPLOAD}/files/${existing.id}?uploadType=media&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': 'image/jpeg' }, body: blob })).json();
       replaceFile(S.walletId, u);
@@ -1432,6 +1487,7 @@ async function addCardFlow(existing) {
       u = await uploadBlob(blob, name + '.jpg', wid);
       (S.files[wid] = S.files[wid] || []).push(u);
     }
+    } catch (e) { if (e instanceof AuthError || !navigator.onLine) return queueIt(); throw e; }
     await cachePut(u, blob).catch(() => {});
     CARD_URL.delete(u.id);
     localStorage.setItem(WLAST, u.id);
@@ -1439,7 +1495,7 @@ async function addCardFlow(existing) {
     toast(existing ? 'Card updated' : 'Card added to your wallet');
     closeViewer();
     if (S.route.name !== 'wallet') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'wallet' }); } else render();
-  } catch (e) { handleErr(e); }
+  } catch (e) { handleErr(e); } finally { doneAdding(); }
 }
 /* ---- search ---- */
 function searchHits(q) {
@@ -1789,15 +1845,13 @@ function addFlow(sectionId) {
       if (a === 'cam') return scanFlow(dest);
       const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
       inp.accept = a === 'gal' ? 'image/*' : 'application/pdf,image/*,.doc,.docx,.xls,.xlsx,.txt';
-      inp.onchange = () => { closeSheet(); if (inp.files.length) uploadFlow([...inp.files], dest); };
-      inp.click();
+      openPicker(inp, (fl) => { closeSheet(); if (fl.length) uploadFlow(fl, dest); else doneAdding(); });
     });
 }
 /* ---- scan several pages into one PDF ---- */
 function pickPhoto(onFile) {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
-  inp.onchange = () => { if (inp.files[0]) onFile(inp.files[0]); };
-  inp.click();
+  openPicker(inp, (fl) => { if (fl[0]) onFile(fl[0]); });
 }
 async function toJpeg(file) {
   const url = URL.createObjectURL(file);
@@ -1895,7 +1949,9 @@ async function uploadFlow(files, sectionId, opts = {}) {
   if (many) {
     closeSheet(); await saveListing();
     toast([done ? `${done} document${done === 1 ? '' : 's'} added ✓` : '', queued ? `${queued} saved on this phone, will upload when online` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(' · '), 3500);
-  } else if (queued) toast('Saved on this phone — will upload to Drive when you are online');
+  } else if (queued) toast(navigator.onLine ? 'Saved on this phone — uploading to Drive…' : 'Saved on this phone — will upload to Drive when you are online');
+  doneAdding();
+  if (queued) reconnectSoon();
   render();
 }
 
