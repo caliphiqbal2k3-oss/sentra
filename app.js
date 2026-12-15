@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.4.1';
+const VERSION = '2.4.2';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1221,13 +1221,20 @@ function lastCard(cards) { const id = localStorage.getItem(WLAST); return cards.
 function walletHome() {
   const cards = walletCards();
   if (!cards.length && !S.walletId && !token()) return '';
-  const top = cards.length ? lastCard(cards) : null;
+  const label = (n) => n ? n + ' card' + (n === 1 ? '' : 's') : 'Tap to add your first card';
+  const text = `<span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${label(cards.length)}</small></span></span>`;
+  if (!cards.length) return `<div class="headrow"><h3>Wallet</h3></div>
+    <button class="wmini" data-wallet aria-label="Add your first card"><img class="wbase" src="img/wallet-holder.webp?v=${VERSION}" alt="">${text}</button>`;
+  // the card you opened last in front, up to 3 others peeking out just behind it
+  const top = lastCard(cards), rest = cards.filter(f => f.id !== top.id).slice(0, 3);
+  const stack = [...rest.reverse(), top], m = stack.length;
   return `<div class="headrow"><h3>Wallet</h3></div>
-    <button class="wmini" data-wallet aria-label="${cards.length ? 'Open wallet' : 'Add your first card'}">
-      <img class="wbase" src="img/wallet-holder.webp?v=${VERSION}" alt="">
-      ${top ? `<span class="wphoto">${cardFace(top)}</span><span class="wname">${esc(cardName(top))}</span><img class="wfr" src="img/wallet-front.webp?v=${VERSION}" alt="">` : ''}
-      <span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${cards.length ? cards.length + ' card' + (cards.length === 1 ? '' : 's') : 'Tap to add your first card'}</small></span></span>
-    </button>`;
+    <div class="wminiwrap"><button class="wstack" data-wallet aria-label="Open wallet" style="--m:${m}">
+      <span class="wback"></span>
+      ${stack.map((f, k) => `<span class="wpk${k === m - 1 ? ' front' : ''}" style="--k:${k}">${cardFace(f)}</span>`).join('')}
+      <span class="wname">${esc(cardName(top))}</span>
+      <span class="wfront">${text}</span>
+    </button></div>`;
 }
 function renderWallet() {
   const cards = walletCards(), n = cards.length;
