@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -94,6 +94,7 @@ const P = {
   music: '<path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
   trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 14v4M8 21h8"/>',
   laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 19h18"/>',
+  cards: '<rect x="2.5" y="7.5" width="15" height="11" rx="2"/><path d="M6.5 7.5V6a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2M2.5 11h15"/>',
   contract: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17c1-1.5 2-1.5 3 0s2 1.5 3 0"/>',
   inbox: '<path d="M3 13h5l2 3h4l2-3h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/>',
   bank: '<path d="M3 21h18M4 10h16M12 3l8 5H4z"/><path d="M6 10v8M10 10v8M14 10v8M18 10v8"/>',
@@ -255,12 +256,12 @@ async function cacheGet(file) {
   try { return new Blob([await open(rec)], { type: rec.mime }); } catch { return null; }
 }
 async function saveListing() {
-  const data = enc.encode(JSON.stringify({ sections: S.sections, folders: S.folders, files: S.files, at: Date.now() }));
+  const data = enc.encode(JSON.stringify({ sections: S.sections, folders: S.folders, files: S.files, wallet: S.walletId || '', at: Date.now() }));
   await idbPut('meta', 'listing', await seal(data));
 }
 async function loadListing() {
   const rec = await idbGet('meta', 'listing'); if (!rec) return false;
-  try { const j = JSON.parse(dec.decode(await open(rec))); S.sections = j.sections; S.folders = j.folders || []; S.files = {}; for (const [k, l] of Object.entries(j.files || {})) S.files[k] = l.filter(f => f.mimeType !== FOLDER); S.listedAt = j.at; return true; } catch { return false; }
+  try { const j = JSON.parse(dec.decode(await open(rec))); S.sections = j.sections; S.folders = j.folders || []; S.walletId = j.wallet || ''; S.files = {}; for (const [k, l] of Object.entries(j.files || {})) S.files[k] = l.filter(f => f.mimeType !== FOLDER); S.listedAt = j.at; return true; } catch { return false; }
 }
 
 /* ------------------------------------------------------------------ state */
@@ -384,7 +385,9 @@ async function refreshAll(silent = false) {
     } catch (e) { if (e instanceof AuthError) throw e; S.codeCheckFailed = true; }
     if (gateState()) render();
     const children = await listChildren(ROOT_ID);
-    S.sections = children.filter(c => c.mimeType === FOLDER).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1', icon: (c.properties || {}).sentraIcon || undefined }));
+    const wf = children.find(c => c.mimeType === FOLDER && (c.properties || {}).sentraWallet === '1');
+    S.walletId = wf ? wf.id : '';
+    S.sections = children.filter(c => c.mimeType === FOLDER && c !== wf).map(c => ({ id: c.id, name: c.name, shared: !!c.shared, viewOnly: (c.properties || {}).sentraViewOnly === '1', icon: (c.properties || {}).sentraIcon || undefined }));
     const loose = children.filter(c => c.mimeType !== FOLDER);
     const files = {}, folders = [];
     // categories can hold folders, and folders can hold folders (up to 4 levels)
@@ -397,10 +400,12 @@ async function refreshAll(silent = false) {
       await Promise.all(subs.map(k => walk(k.id, depth + 1)));
     };
     await Promise.all(S.sections.map(s => walk(s.id, 1)));
+    if (wf) files[wf.id] = (await listChildren(wf.id)).filter(k => /^image\//.test(k.mimeType || ''));
     S.folders = folders;
     if (loose.length) files[ROOT_ID] = loose;
     S.files = files; S.listedAt = Date.now();
     await saveListing();
+    prefetchCards();
     S.syncError = '';
     loadShared().then(loadLinks).catch(() => {});
   } catch (e) {
@@ -960,6 +965,7 @@ function render() {
   else if (r.name === 'search') renderSearch();
   else if (r.name === 'shared') renderShared();
   else if (r.name === 'friend') renderFriend();
+  else if (r.name === 'wallet') renderWallet();
   if (S._keepScroll) window.scrollTo(0, y);
   S._keepScroll = true;
   const t = $('.topbar'); t && t.classList.toggle('scrolled', window.scrollY > 4);
@@ -1000,7 +1006,7 @@ function folderPath(id) { const out = []; let f = folderById(id), n = 0; while (
 function countDocs(id) { return (S.files[id] || []).length + subFolders(id).reduce((t, f) => t + countDocs(f.id), 0); }
 function allFolderIds(id) { return [id, ...subFolders(id).flatMap(f => allFolderIds(f.id))]; }
 function allFiles() { return Object.entries(S.files).flatMap(([fid, list]) => list.map(f => ({ ...f, _sec: fid }))); }
-function sectionName(id) { if (S.sharedNames && S.sharedNames[id]) return S.sharedNames[id]; return ROOT_ID && id === ROOT_ID ? 'Unsorted' : (S.sections.find(s => s.id === id) || folderById(id) || {}).name || ''; }
+function sectionName(id) { if (S.sharedNames && S.sharedNames[id]) return S.sharedNames[id]; if (id && id === S.walletId) return 'Wallet'; return ROOT_ID && id === ROOT_ID ? 'Unsorted' : (S.sections.find(s => s.id === id) || folderById(id) || {}).name || ''; }
 
 function thumbBox(f, cls) {
   return `<div class="${cls}" ${canThumb(f) ? `data-thumb="${f.id}"` : ''}>${THUMBS.has(f.id) ? `<img src="${THUMBS.get(f.id)}" alt="">` : fileIcon(f)}</div>`;
@@ -1129,7 +1135,7 @@ function renderHome() {
     const hv = view('homeView', 'grid');
     const items = S.sections.map(s => ({ id: s.id, name: s.name, n: countDocs(s.id), shared: s.shared }));
     if (loose) items.push({ id: ROOT_ID, name: 'Unsorted', n: loose });
-    const total = allFiles().length;
+    const total = allFiles().filter(f => f._sec !== S.walletId).length;
     const head = `<div class="headrow"><h3>Categories</h3><span style="display:flex;align-items:center;gap:10px"><span class="cnt"><span data-count="${total}">${total}</span> document${total === 1 ? '' : 's'}</span>${viewToggle('homeView', hv)}</span></div>`;
     if (hv === 'list') {
       body = head + `<div class="list">${items.map(c => `<div class="file secrow" data-sec-open="${c.id}">${catIcon(c.name, c.id).html}
@@ -1149,15 +1155,291 @@ function renderHome() {
           <span style="min-width:0"><div class="nm">${esc(c.name)}</div><div class="ct">${c.n ? c.n + ' document' + (c.n === 1 ? '' : 's') : 'Empty'}</div></span></button>`).join('')}
         <button class="sec add" data-act="newsec"><span class="cic">${ico('plus')}</span><span class="nm">New category</span></button></div>`;
     }
-    const recent = allFiles().slice().sort((a, b) => new Date(b.modifiedTime || 0) - new Date(a.modifiedTime || 0)).slice(0, 3);
+    const recent = allFiles().filter(f => f._sec !== S.walletId).sort((a, b) => new Date(b.modifiedTime || 0) - new Date(a.modifiedTime || 0)).slice(0, 3);
     if (recent.length) body += `<div class="headrow"><h3>Recent</h3><button class="lnkx" data-act="nav-search">Search</button></div><div class="list">${recent.map(f => fileRow(f, true)).join('')}</div>`;
   }
   APP_SCREEN = `<div class="screen">${homeHeader()}
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}
-      ${greeting(exp)}${expiryCard(exp)}
+      ${greeting(exp)}${walletHome()}${expiryCard(exp)}
       <div style="height:14px"></div>${statusLine()}
       ${body}</div>${bottomNav('home')}</div>`;
   setupCarousel(); countUp();
+}
+/* ---- wallet: cards kept as photos (front on top, back underneath) in a Wallet folder ---- */
+const CARD_W = 1012, CARD_H = 638;
+const WLAST = 'sentra.wlast';
+const walletCards = () => (S.walletId && S.files[S.walletId] ? S.files[S.walletId] : []).map(f => ({ ...f, _sec: S.walletId }));
+const cardName = (f) => (f.name || 'Card').replace(/\.(jpe?g|png|webp|heic)$/i, '');
+const CARD_URL = new Map(); // id -> { url, two } (this session only)
+function cardImg(f) {
+  const c = CARD_URL.get(f.id);
+  if (c && c.modified === f.modifiedTime) return c;
+  if (!c || !c.loading) {
+    CARD_URL.set(f.id, { loading: true, modified: f.modifiedTime });
+    download(f).then(async (b) => {
+      const bmp = await createImageBitmap(b).catch(() => null);
+      const two = bmp ? bmp.height / bmp.width > 0.95 : false;
+      CARD_URL.set(f.id, { url: URL.createObjectURL(b), two, modified: f.modifiedTime });
+      paintCards(f.id);
+    }).catch(() => CARD_URL.set(f.id, { failed: true, modified: f.modifiedTime }));
+  }
+  return null;
+}
+function cardFace(f, side = 'f', cls = 'cface') {
+  const c = cardImg(f);
+  if (!c || !c.url) return `<span class="${cls} loading" data-cimg="${f.id}" data-side="${side}"></span>`;
+  const pos = c.two ? (side === 'b' ? '0 100%' : '0 0') : '0 0', size = c.two ? '100% 200%' : '100% 100%';
+  return `<span class="${cls}" data-cimg="${f.id}" data-side="${side}" style="background-image:url(${c.url});background-size:${size};background-position:${pos}"></span>`;
+}
+function paintCards(id) {
+  const c = CARD_URL.get(id); if (!c || !c.url) return;
+  $$(`[data-cimg="${id}"]`).forEach(el => {
+    el.classList.remove('loading'); el.style.backgroundImage = `url(${c.url})`;
+    el.style.backgroundSize = c.two ? '100% 200%' : '100% 100%';
+    el.style.backgroundPosition = c.two && el.dataset.side === 'b' ? '0 100%' : '0 0';
+  });
+  const fl = $('.wview .wflip'); if (fl && fl.dataset.id === id) fl.classList.toggle('one', !c.two);
+}
+async function prefetchCards() { for (const f of walletCards()) { try { if (!(await idbGet('files', f.id))) await download(f); } catch { /* try again next time */ } } }
+function lastCard(cards) { const id = localStorage.getItem(WLAST); return cards.find(f => f.id === id) || cards[0]; }
+function walletHome() {
+  const cards = walletCards();
+  if (!cards.length && !S.walletId && !token()) return '';
+  const top = cards.length ? lastCard(cards) : null;
+  return `<div class="headrow"><h3>Wallet</h3></div>
+    <button class="wmini" data-wallet aria-label="${cards.length ? 'Open wallet' : 'Add your first card'}">
+      <img class="wbase" src="img/wallet-holder.webp?v=${VERSION}" alt="">
+      ${top ? `<span class="wphoto">${cardFace(top)}</span><span class="wname">${esc(cardName(top))}</span><img class="wfr" src="img/wallet-front.webp?v=${VERSION}" alt="">` : ''}
+      <span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${cards.length ? cards.length + ' card' + (cards.length === 1 ? '' : 's') : 'Tap to add your first card'}</small></span></span>
+    </button>`;
+}
+function renderWallet() {
+  const cards = walletCards(), n = cards.length;
+  APP_SCREEN = `<div class="screen">
+    <div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>Wallet</h2><button class="iconbtn" data-addcard aria-label="Add card">${ico('plus')}</button></div>
+    <div class="content">${n ? `<div class="wwrap"><div class="wholder" style="--n:${n}">
+      <span class="wback"></span>
+      ${cards.map((f, i) => `<button class="wcard" data-wcard="${f.id}" style="--i:${i}">${cardFace(f)}<span class="wnm">${esc(cardName(f))}</span></button>`).join('')}
+      <span class="wfront"><span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${n} card${n === 1 ? '' : 's'} · tap one to open</small></span></span>
+        <span class="wadd" data-addcard role="button" aria-label="Add card">${ico('plus')}</span></span>
+    </div></div><p class="whint">Tap a card to open it</p>`
+    : `<div class="empty">No cards yet.<br><br><button class="bigbtn" data-addcard>Add a card</button></div>`}
+    </div>${bottomNav('home')}</div>`;
+}
+
+/* card view: big card that flips */
+function openCard(f) {
+  closeViewer();
+  localStorage.setItem(WLAST, f.id);
+  const v = document.createElement('div'); v.className = 'viewer wview';
+  const paint = () => {
+    const c = CARD_URL.get(f.id) || {};
+    v.innerHTML = `<div class="vbar"><button class="iconbtn" data-v="close" aria-label="Back">${ico('back')}</button><div class="t">Wallet</div><button class="iconbtn" data-v="cmore" aria-label="More options">${ico('more')}</button></div>
+    <div class="vbody"><h1 class="vtitle" data-v="rename">${esc(cardName(f))}</h1>
+      <div class="wstage"><div class="wflip${c.url && !c.two ? ' one' : ''}" data-id="${f.id}"><div class="wside f">${cardFace(f, 'f')}</div><div class="wside b">${cardFace(f, 'b')}</div></div></div>
+      <div class="wpill"><span class="on">Front</span><span>Back</span></div>
+      <div class="vhint">Tap the card to flip it</div>
+      <div class="vacts"><button data-v="share">${ico('send')}Send</button><button data-v="retake">${ico('camera')}Retake</button><button data-v="rename">${ico('edit')}Rename</button><button data-v="cmore">${ico('more')}More</button></div>
+      ${detailsCard(f)}</div>`;
+  };
+  paint();
+  document.body.appendChild(v);
+  const saved = (u) => { f = { ...u, _sec: S.walletId }; replaceFile(S.walletId, u); saveListing(); const old = $('.dcard', v), html = detailsCard(f); if (old) { if (html) old.outerHTML = html; else old.remove(); } else if (html) $('.vacts', v).insertAdjacentHTML('afterend', html); };
+  VIEWER_HOOK = { id: f.id, saved };
+  const blob = () => download(f);
+  v.addEventListener('click', async (e) => {
+    const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy, cp.classList.contains('drow') ? cp : null);
+    const fl = e.target.closest('.wflip');
+    if (fl) { if (fl.classList.contains('one')) return toast('This card has no back photo — use Retake to add one'); fl.classList.toggle('back'); $$('.wpill span', v).forEach((s, i) => s.classList.toggle('on', fl.classList.contains('back') ? i === 1 : i === 0)); return; }
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    const a = b.dataset.v;
+    try {
+      if (a === 'close') { closeViewer(); render(); }
+      if (a === 'share') shareBlob(await blob(), f.name);
+      if (a === 'rename') { const n = await ask('Rename card', { value: cardName(f), ok: 'Save' }); if (!n || n === cardName(f)) return; const u = await renameItem(f.id, n + '.jpg'); f = { ...f, ...u }; replaceFile(S.walletId, u); await saveListing(); $('.vtitle', v).textContent = n; toast('Renamed'); render(); }
+      if (a === 'retake') addCardFlow(f);
+      if (a === 'cmore') cardMenu(f);
+      if (a === 'read') readFlow(f, saved);
+      if (a === 'details') editDetails(f, readProps(f).type || 'other', detailRows(f), [], saved);
+      if (a === 'adddetail') addDetailSheet(f);
+      if (a === 'alltext') allTextSheet(f, saved);
+    } catch (er) { handleErr(er); }
+  });
+}
+function cardMenu(f) {
+  sheet(`<h3>${esc(cardName(f))}</h3>
+    <button class="opt" data-a="rename"><span class="oi">${ico('edit')}</span>Rename</button>
+    <button class="opt" data-a="retake"><span class="oi">${ico('camera')}</span>Retake photos</button>
+    <button class="opt" data-a="share"><span class="oi">${ico('send')}</span>Send</button>
+    <button class="opt danger" data-a="remove"><span class="oi">${ico('trash')}</span>Remove from wallet</button>`,
+  async (a) => {
+    closeSheet();
+    const v = $('.wview');
+    if (a === 'rename' && v) return $('[data-v="rename"]', v).click();
+    if (a === 'retake') return addCardFlow(f);
+    if (a === 'share') return shareBlob(await download(f), f.name).catch(handleErr);
+    if (a === 'remove') {
+      if (!(await confirmBox('Remove this card?', `“${cardName(f)}” will go to the bin in Google Drive. You can restore it from there for 30 days.`, 'Remove'))) return;
+      try { await trashItem(f.id); removeFile(S.walletId, f.id); await idbDel('files', f.id).catch(() => {}); await saveListing(); closeViewer(); toast('Card removed'); render(); } catch (e) { handleErr(e); }
+    }
+  });
+}
+
+/* adding a card: photo of the front, then the back, straighten each, name it */
+async function ensureWallet() {
+  if (S.walletId) return S.walletId;
+  const f = await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'Wallet', mimeType: FOLDER, parents: [ROOT_ID], properties: { sentraWallet: '1' } });
+  S.walletId = f.id; S.files[f.id] = []; await saveListing(); return f.id;
+}
+function sourceSheet(title, sub, canSkip) {
+  return new Promise(res => {
+    sheet(`<h3>${esc(title)}</h3><p class="sub">${esc(sub)}</p>
+      <button class="opt" data-a="cam"><span class="oi">${ico('camera')}</span>Take a photo</button>
+      <button class="opt" data-a="lib"><span class="oi">${ico('image')}</span>Choose a photo</button>
+      ${canSkip === 'pdf' ? `<button class="opt" data-a="pdf"><span class="oi">${ico('pdf')}</span>From a PDF<span class="v">page 1 front, page 2 back</span></button>` : ''}
+      ${canSkip === true ? `<button class="opt" data-a="skip"><span class="oi">${ico('right')}</span>Skip — this card has no back</button>` : ''}`,
+    (a) => {
+      if (a === 'close' || !a) return res(null);
+      closeSheet();
+      if (a === 'skip') return res('skip');
+      const inp = document.createElement('input'); inp.type = 'file';
+      inp.accept = a === 'pdf' ? 'application/pdf' : 'image/*';
+      if (a === 'cam') inp.capture = 'environment';
+      inp.onchange = () => res(inp.files[0] ? { kind: a, file: inp.files[0] } : null);
+      inp.click();
+    });
+  });
+}
+async function pdfPages(blob) {
+  if (!window.pdfjsLib) { await loadScript(CFG.pdfjs); window.pdfjsLib.GlobalWorkerOptions.workerSrc = CFG.pdfWorker; }
+  const pdf = await window.pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
+  const out = [];
+  for (let i = 1; i <= Math.min(2, pdf.numPages); i++) {
+    const page = await pdf.getPage(i); const vp0 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: 1800 / Math.max(vp0.width, vp0.height) });
+    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise; out.push(c);
+  }
+  return out;
+}
+async function fileCanvas(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+  if (!bmp) throw new Error('This photo could not be read');
+  const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c;
+}
+function rotate90(src) { const c = document.createElement('canvas'); c.width = src.height; c.height = src.width; const x = c.getContext('2d'); x.translate(c.width, 0); x.rotate(Math.PI / 2); x.drawImage(src, 0, 0); return c; }
+function squareToQuad(p) {
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = p;
+  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
+  if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) return [x1 - x0, x2 - x1, x0, y1 - y0, y2 - y1, y0, 0, 0];
+  const det = dx1 * dy2 - dx2 * dy1, g = (dx3 * dy2 - dx2 * dy3) / det, h = (dx1 * dy3 - dx3 * dy1) / det;
+  return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
+}
+function warpCard(src, pts) {
+  const [a, b, c, d, e, f, g, h] = squareToQuad(pts);
+  const sw = src.width, sh = src.height, sd = src.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const out = document.createElement('canvas'); out.width = CARD_W; out.height = CARD_H;
+  const octx = out.getContext('2d'), od = octx.createImageData(CARD_W, CARD_H), o = od.data;
+  for (let y = 0; y < CARD_H; y++) {
+    const v = (y + .5) / CARD_H;
+    for (let x = 0; x < CARD_W; x++) {
+      const u = (x + .5) / CARD_W, w = g * u + h * v + 1;
+      let X = (a * u + b * v + c) / w - .5, Y = (d * u + e * v + f) / w - .5;
+      X = Math.max(0, Math.min(sw - 1.001, X)); Y = Math.max(0, Math.min(sh - 1.001, Y));
+      const xi = X | 0, yi = Y | 0, fx = X - xi, fy = Y - yi, i0 = (yi * sw + xi) * 4, i1 = i0 + sw * 4, k = (y * CARD_W + x) * 4;
+      for (let ch = 0; ch < 3; ch++) o[k + ch] = (sd[i0 + ch] * (1 - fx) + sd[i0 + 4 + ch] * fx) * (1 - fy) + (sd[i1 + ch] * (1 - fx) + sd[i1 + 4 + ch] * fx) * fy;
+      o[k + 3] = 255;
+    }
+  }
+  octx.putImageData(od, 0, 0); return out;
+}
+function cropCard(src, title) {
+  return new Promise(res => {
+    const o = document.createElement('div'); o.className = 'wcrop';
+    o.innerHTML = `<div class="wcbar"><button class="iconbtn" data-c="cancel" aria-label="Cancel">${ico('x')}</button><b>${esc(title)}</b><button class="iconbtn" data-c="rot" aria-label="Rotate">${ico('refresh')}</button></div>
+      <p class="wcsub">Drag the four gold corners onto the corners of the card</p>
+      <div class="wcarea"><canvas></canvas><svg class="wcq"><polygon/></svg>${[0, 1, 2, 3].map(i => `<span class="wch" data-h="${i}"></span>`).join('')}</div>
+      <div class="wcacts"><button class="ghostbtn" data-c="all">Use whole photo</button><button class="bigbtn" data-c="ok">Use this</button></div>`;
+    document.body.appendChild(o);
+    const area = $('.wcarea', o), cv = $('canvas', o), poly = $('polygon', o);
+    let img = src, pts, scale = 1, ox = 0, oy = 0;
+    const layout = () => {
+      const W = area.clientWidth, H = area.clientHeight; scale = Math.min(W / img.width, H / img.height);
+      const dw = img.width * scale, dh = img.height * scale; ox = (W - dw) / 2; oy = (H - dh) / 2;
+      cv.width = Math.round(dw * (devicePixelRatio || 1)); cv.height = Math.round(dh * (devicePixelRatio || 1));
+      Object.assign(cv.style, { left: ox + 'px', top: oy + 'px', width: dw + 'px', height: dh + 'px' });
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      if (!pts) { const mx = img.width * .08, my = img.height * .08, w = img.width, h = img.height; pts = [mx, my, w - mx, my, w - mx, h - my, mx, h - my]; }
+      draw();
+    };
+    const draw = () => {
+      const s = []; for (let i = 0; i < 4; i++) { const x = ox + pts[i * 2] * scale, y = oy + pts[i * 2 + 1] * scale; s.push(x + ',' + y); const hd = $(`[data-h="${i}"]`, o); hd.style.left = x + 'px'; hd.style.top = y + 'px'; }
+      poly.setAttribute('points', s.join(' '));
+    };
+    let drag = -1;
+    area.addEventListener('pointerdown', (e) => {
+      const r = area.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+      let best = -1, bd = 60; for (let i = 0; i < 4; i++) { const d = Math.hypot(ox + pts[i * 2] * scale - px, oy + pts[i * 2 + 1] * scale - py); if (d < bd) { bd = d; best = i; } }
+      if (best >= 0) { drag = best; area.setPointerCapture(e.pointerId); e.preventDefault(); }
+    });
+    area.addEventListener('pointermove', (e) => {
+      if (drag < 0) return; const r = area.getBoundingClientRect();
+      pts[drag * 2] = Math.max(0, Math.min(img.width, (e.clientX - r.left - ox) / scale));
+      pts[drag * 2 + 1] = Math.max(0, Math.min(img.height, (e.clientY - r.top - oy) / scale)); draw();
+    });
+    area.addEventListener('pointerup', () => { drag = -1; });
+    o.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-c]'); if (!b) return;
+      if (b.dataset.c === 'cancel') { o.remove(); res(null); }
+      if (b.dataset.c === 'rot') { img = rotate90(img); pts = null; layout(); }
+      if (b.dataset.c === 'all') { o.remove(); res(warpCard(img, [0, 0, img.width, 0, img.width, img.height, 0, img.height])); }
+      if (b.dataset.c === 'ok') { b.textContent = 'Straightening…'; setTimeout(() => { const out = warpCard(img, pts); o.remove(); res(out); }, 30); }
+    });
+    requestAnimationFrame(layout);
+  });
+}
+async function addCardFlow(existing) {
+  if (!navigator.onLine) return toast('Connect to the internet to add a card');
+  try {
+    const first = await sourceSheet(existing ? 'Retake the front' : 'Add a card', 'Start with the front of the card.', existing ? false : 'pdf');
+    if (!first) return;
+    let front, back = null;
+    if (first.kind === 'pdf') {
+      toast('Opening the PDF…'); const pages = await pdfPages(first.file);
+      front = await cropCard(pages[0], 'Front'); if (!front) return;
+      if (pages[1]) { back = await cropCard(pages[1], 'Back'); if (!back) return; }
+    } else {
+      front = await cropCard(await fileCanvas(first.file), 'Front'); if (!front) return;
+      const second = await sourceSheet('Now the back', 'Take or choose a photo of the back of the card.', true);
+      if (!second) return;
+      if (second !== 'skip') { back = await cropCard(await fileCanvas(second.file), 'Back'); if (!back) return; }
+    }
+    const name = existing ? cardName(existing) : await ask('Name this card', { placeholder: 'e.g. Emirates ID', ok: 'Save' });
+    if (!name) return;
+    const out = document.createElement('canvas'); out.width = CARD_W; out.height = back ? CARD_H * 2 : CARD_H;
+    const x = out.getContext('2d'); x.drawImage(front, 0, 0); if (back) x.drawImage(back, 0, CARD_H);
+    const blob = await new Promise(r => out.toBlob(r, 'image/jpeg', 0.88));
+    toast('Saving the card…');
+    let u;
+    if (existing) {
+      u = await (await gfetch(`${UPLOAD}/files/${existing.id}?uploadType=media&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': 'image/jpeg' }, body: blob })).json();
+      replaceFile(S.walletId, u);
+    } else {
+      const wid = await ensureWallet();
+      u = await uploadBlob(blob, name + '.jpg', wid);
+      (S.files[wid] = S.files[wid] || []).push(u);
+    }
+    await cachePut(u, blob).catch(() => {});
+    CARD_URL.delete(u.id);
+    localStorage.setItem(WLAST, u.id);
+    await saveListing();
+    toast(existing ? 'Card updated' : 'Card added to your wallet');
+    closeViewer();
+    if (S.route.name !== 'wallet') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'wallet' }); } else render();
+  } catch (e) { handleErr(e); }
 }
 /* ---- search ---- */
 function searchHits(q) {
@@ -1284,6 +1566,7 @@ function openFullView(prev, name) {
 let viewerUrl = null, VIEWER_HOOK = null;
 function closeViewer() { VIEWER_HOOK = null; const v = $('.viewer'); if (v) v.remove(); if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; } }
 async function openFile(f) {
+  if (f._sec && f._sec === S.walletId) return openCard(f);
   closeViewer();
   const v = document.createElement('div'); v.className = 'viewer';
   const own = !isShared(f), canSend = !isShared(f) || caps(f).canDownload;
@@ -1678,6 +1961,10 @@ document.addEventListener('click', async (e) => {
   if (!AES || e.target.closest('#sheet-root') || e.target.closest('.viewer')) return;
   const more = e.target.closest('[data-more]');
   if (more) { const f = findFile(more.dataset.more); if (f) fileMenu(f); return; }
+  const wc = e.target.closest('[data-wcard]');
+  if (wc) { const f = findFile(wc.dataset.wcard); if (f) openCard(f); return; }
+  if (e.target.closest('[data-wallet]')) { if (!walletCards().length) return addCardFlow(); if (S.route.name === 'home') history.pushState({ r: 1 }, ''); return go({ name: 'wallet' }); }
+  if (e.target.closest('[data-addcard]')) return addCardFlow();
   const op = e.target.closest('[data-open]');
   if (op && S.sel) { const id = op.dataset.open; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); return render(); }
   if (op) { const f = findFile(op.dataset.open); if (f) openFile(f); return; }

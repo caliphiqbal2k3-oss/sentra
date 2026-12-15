@@ -1,17 +1,20 @@
 // SENTRA service worker: keeps the app itself available offline.
 // Documents are NOT cached here; they are stored encrypted by the app.
-const VERSION = 'sentra-2.2.0';
+const VERSION = 'sentra-2.3.0';
 const SHELL = [
   './',
   './index.html',
-  './style.css?v=2.2.0',
-  './app.js?v=2.2.0',
+  './style.css?v=2.3.0',
+  './app.js?v=2.3.0',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
-  './icons/emblem.png?v=2.2.0',
-  './icons/emblem-128.png?v=2.2.0'
+  './icons/emblem.png?v=2.3.0',
+  './icons/emblem-128.png?v=2.3.0',
+  './img/wallet-holder.webp?v=2.3.0',
+  './img/wallet-front.webp?v=2.3.0',
+  './img/wallet-back.webp?v=2.3.0'
 ];
 const PDFJS = [
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
