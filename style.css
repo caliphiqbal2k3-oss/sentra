@@ -554,12 +554,12 @@ input[type=search]::-webkit-search-cancel-button,input[type=search]::-webkit-sea
 /* open wallet: one unit = width/1200 */
 .wwrap{container-type:inline-size;margin:8px -2px 0}
 .wholder{position:relative;height:calc(26.37cqw + (var(--n) - 1) * 16cqw + 38.5cqw);filter:drop-shadow(0 12px 22px rgba(0,0,0,.38))}
-.wback{position:absolute;left:0;right:0;top:0;height:calc(26.37cqw + (var(--n) - 1) * 16cqw + 25cqw);border:5cqw solid transparent;border-image:url(img/wallet-back.webp?v=2.4.2) 60 fill stretch;box-sizing:border-box}
+.wback{position:absolute;left:0;right:0;top:0;height:calc(26.37cqw + (var(--n) - 1) * 16cqw + 25cqw);border:5cqw solid transparent;border-image:url(img/wallet-back.webp?v=2.4.3) 60 fill stretch;box-sizing:border-box}
 .wcard{position:absolute;left:4.42cqw;width:91.08cqw;top:calc(6.17cqw + var(--i) * 16cqw);aspect-ratio:1.586;z-index:calc(var(--i) + 2);padding:0;border:0;border-radius:3.33cqw;overflow:hidden;background:#20302A;cursor:pointer;box-shadow:0 -3px 10px rgba(0,0,0,.45);transition:transform .2s ease;-webkit-tap-highlight-color:transparent}
 .wcard:active{transform:translateY(-8px)}
 .wcard .cface{position:absolute;inset:0}
 .wcard .wnm{position:absolute;right:2.2cqw;top:2.2cqw;padding:1.1cqw 2.8cqw;border-radius:99px;background:rgba(6,24,17,.78);color:#FBF6EA;font:600 3.3cqw/1.1 var(--sans);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wfront{position:absolute;left:0;right:0;top:calc(26.37cqw + (var(--n) - 1) * 16cqw);height:38.5cqw;z-index:200;background:url(img/wallet-front.webp?v=2.4.2) top/100% auto no-repeat;pointer-events:none}
+.wfront{position:absolute;left:0;right:0;top:calc(26.37cqw + (var(--n) - 1) * 16cqw);height:38.5cqw;z-index:200;background:url(img/wallet-front.webp?v=2.4.3) top/100% auto no-repeat;pointer-events:none}
 .wfront .wtext{top:16.9cqw;left:9.8cqw;right:22cqw}
 .wfront .wtext .wi svg,.wfront .wtext .wbar{width:9cqw;height:9cqw}
 .wfront .wtext .wbar{width:1.5px}
@@ -613,14 +613,14 @@ input[type=search]::-webkit-search-cancel-button,input[type=search]::-webkit-sea
 input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 /* Home wallet: last card in front, others peek out a little behind it (1 unit = width/1200) */
 .wminiwrap{container-type:inline-size;margin:4px -2px 6px}
-.wstack{position:relative;display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;overflow:hidden;border-radius:6cqw;height:calc(6.17cqw + (var(--m) - 1) * 3cqw + 12cqw + 38.1cqw);filter:drop-shadow(0 10px 18px rgba(0,0,0,.32));-webkit-tap-highlight-color:transparent;transition:transform .15s ease}
+.wstack{position:relative;display:block;width:100%;padding:0;border:0;background:none;cursor:pointer;overflow:hidden;border-radius:6cqw;height:calc(6.17cqw + (var(--m) - 1) * 3cqw + 9.25cqw + 38.1cqw);filter:drop-shadow(0 10px 18px rgba(0,0,0,.32));-webkit-tap-highlight-color:transparent;transition:transform .15s ease}
 .wstack:active{transform:scale(.98)}
-.wstack .wback{height:calc(6.17cqw + (var(--m) - 1) * 3cqw + 12cqw + 25cqw)}
+.wstack .wback{height:calc(6.17cqw + (var(--m) - 1) * 3cqw + 9.25cqw + 25cqw)}
 .wstack .wpk{position:absolute;left:4.42cqw;width:91.08cqw;aspect-ratio:1.586;top:calc(6.17cqw + var(--k) * 3cqw);z-index:calc(var(--k) + 2);border-radius:3.33cqw;overflow:hidden;box-shadow:0 -2px 6px rgba(0,0,0,.4);filter:brightness(.78)}
 .wstack .wpk.front{filter:none}
 .wstack .wpk .cface{position:absolute;inset:0}
 .wstack .wname{position:absolute;right:7cqw;top:calc(6.17cqw + (var(--m) - 1) * 3cqw + 3.2cqw);z-index:60;height:5.4cqw;display:flex;align-items:center;padding:0 3cqw;border-radius:99px;background:rgba(6,24,17,.85);color:#FBF6EA;font:600 2.9cqw/1 var(--sans);white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.3)}
-.wstack .wfront{top:calc(6.17cqw + (var(--m) - 1) * 3cqw + 12cqw)}
+.wstack .wfront{top:calc(6.17cqw + (var(--m) - 1) * 3cqw + 9.25cqw)}
 .wstack .wfront .wtext{top:16.9cqw;left:9.8cqw;right:20cqw}
 .wstack .wfront .wtext .wi svg,.wstack .wfront .wtext .wbar{width:11cqw;height:11cqw}
 .wstack .wfront .wtext .wbar{width:1.5px;margin:0 3.6cqw}
