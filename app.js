@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.7.0';
+const VERSION = '2.7.1';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -457,7 +457,7 @@ async function refreshAll(silent = false) {
     if (localStorage.getItem('sentra.chooseCats') === ROOT_ID && !S.sections.length && !S.catAsked) { S.catAsked = true; setTimeout(chooseCategories, 400); }
     else if (S.sections.length) localStorage.removeItem('sentra.chooseCats');
     S.syncError = '';
-    loadShared().then(loadLinks).catch(() => {});
+    checkFriends();
   } catch (e) {
     if (e instanceof AuthError) { S.needSignIn = true; S.syncError = 'signin'; } else { S.syncError = e.message || 'error'; if (!silent) toast('Could not load: ' + e.message); }
   } finally { S.loading = false; render(); }
@@ -1231,7 +1231,7 @@ function renderHome() {
   }
   APP_SCREEN = `<div class="screen">${homeHeader()}
     <div class="content">${updateBanner()}${pendingBanner()}${signInBanner()}
-      ${greeting(exp)}${walletHome()}${expiryCard(exp)}
+      ${greeting(exp)}${requestNotice()}${walletHome()}${expiryCard(exp)}
       <div style="height:6px"></div>
       ${body}</div>${bottomNav('home')}</div>`;
   setupCarousel(); countUp();
@@ -2222,7 +2222,7 @@ document.addEventListener('click', async (e) => {
     if (act === 'refresh') return refreshAll();
     if (act === 'flush') { toast('Uploading…'); return flushQueue(); }
     if (act === 'settings') { if (S.route.name !== 'settings') history.pushState({ r: 1 }, ''); return go({ name: 'settings' }); }
-    if (act === 'nav-shared') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: (S.route.name === 'shared' && S.route.tab) || (friendRequests().length ? 'people' : 'withme') }); if (token()) loadShared().then(loadLinks).catch(() => {}); return; }
+    if (act === 'nav-shared') { if (S.route.name === 'home') history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: (S.route.name === 'shared' && S.route.tab) || (friendRequests().length ? 'people' : 'withme') }); if (token()) checkFriends(true); return; }
     if (act === 'sharenew') return shareSheet();
     if (act === 'invite' || act === 'addfriend') return addFriendFlow();
     if (['allowfriend', 'reinvite', 'stopallfriend', 'removefriend', 'sendrequest'].includes(act)) return friendAction(act, b);
@@ -2239,6 +2239,7 @@ document.addEventListener('click', async (e) => {
     if (act === 'add') return addFlow(S.route.name === 'section' && !S.route.shared ? S.route.id : S.route.name === 'section' ? S.route.id : null);
     if (act === 'secmenu') return sectionMenu(S.route.id);
     if (act === 'choosecats') return chooseCategories();
+    if (act === 'openrequests') { history.pushState({ r: 1 }, ''); go({ name: 'shared', tab: 'people' }); checkFriends(true); return; }
     if (act === 'newsec') {
       const n = await ask('New category', { placeholder: 'e.g. Car Documents', ok: 'Create' }); if (!n) return;
       const f = await createFolder(n); S.sections.push({ id: f.id, name: f.name }); S.sections.sort((x, y) => x.name.localeCompare(y.name));
@@ -3057,6 +3058,22 @@ async function linksFolder() {
   if (!id) id = (await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'SENTRA friend links', mimeType: FOLDER, parents: ['root'] })).id;
   localStorage.setItem('sentra.linksFolder', id);
   return id;
+}
+// friend requests are checked on their own (they never wait for the shared-documents check),
+// each time Shared opens, and every few minutes while SENTRA is open, because Google can be slow to show new shares
+let linksAt = 0;
+function checkFriends(now) {
+  if (!token() || !navigator.onLine) return;
+  if (!now && Date.now() - linksAt < 20000) return;
+  linksAt = Date.now();
+  loadLinks().catch(() => {});
+  loadShared().catch(() => {}).then(() => loadLinks().catch(() => {}));
+}
+setInterval(() => { if (!document.hidden && AES) checkFriends(); }, 120000);
+function requestNotice() {
+  const r = friendRequests(); if (!r.length) return '';
+  const who = r.length === 1 ? esc(r[0].name || r[0].email) : `${r.length} people`;
+  return `<button class="reqnote" data-act="openrequests"><span class="av sm">${esc((r[0].name || r[0].email)[0].toUpperCase())}</span><span class="grow"><b>${who} sent you a friend request</b><small>Tap to add back or ignore</small></span>${ico('right')}</button>`;
 }
 async function loadLinks() {
   if (!token()) return;
