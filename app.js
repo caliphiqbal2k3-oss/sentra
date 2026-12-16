@@ -4,14 +4,14 @@
  */
 'use strict';
 
-const VERSION = '2.6.4';
+const VERSION = '2.7.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
   ownerHash: '16efc24d17057d03e6e11ee8f1a7be402f23ef5bceb8cfb7b5e21b11edd33b24', // fingerprint (SHA-256) of the app owner's email; the owner manages the Google allowed list
   allowListUrl: 'https://console.cloud.google.com/auth/audience?project=vault-app-516621',
   appUrl: 'https://caliphiqbal2k3-oss.github.io/sentra/',
-  defaultSections: ['ID Documents', 'Bank', 'Education', 'Health', 'Family', 'Travel', 'Others'],
+  suggestedSections: ['ID Documents', 'Bank', 'Education', 'Health', 'Family', 'Travel', 'Car', 'House', 'Work', 'Others'],
   rootName: 'SENTRA',
   scope: 'https://www.googleapis.com/auth/drive',
   redirect: location.origin + location.pathname.replace(/index\.html$/, ''),
@@ -367,6 +367,41 @@ async function whoAmI() {
 
 /* ------------------------------------------------------------------ each person's own SENTRA folder */
 const me = () => { try { return JSON.parse(localStorage.getItem(LS.user) || 'null') || {}; } catch { return {}; } };
+// first setup: the person picks the categories they want (nothing is ticked), adds their own, or skips
+function chooseCategories() {
+  const names = [...CFG.suggestedSections]; const on = new Set();
+  const chip = (n) => { const l = catLook(n); return `<button class="catchip${on.has(n) ? ' on' : ''}" data-a="t:${esc(n)}"><span class="cic">${l.icon ? ico(l.icon) : `<span class="mono">${esc(l.mono)}</span>`}</span><span>${esc(n)}</span><span class="tick">${ico('check')}</span></button>`; };
+  const bd = sheet(`<h3>Choose your categories</h3><p class="sub">Tick the ones you want, or add your own. You can change them any time.</p>
+    <div class="catchips"></div>
+    <div class="field catadd"><input id="catnew" placeholder="Add your own, e.g. Business" autocomplete="off" maxlength="40"><button class="iconbtn" data-a="add" aria-label="Add">${ico('plus')}</button></div>
+    <div class="pgacts"><button class="bigbtn" data-a="create" disabled>Choose at least one</button><button class="ghostbtn" data-a="skip">Skip for now</button></div>`,
+  async (a) => {
+    if (a.startsWith('t:')) { const n = a.slice(2); on.has(n) ? on.delete(n) : on.add(n); return paint(); }
+    if (a === 'add') return addOwn();
+    if (a === 'skip') { localStorage.removeItem('sentra.chooseCats'); closeSheet(); return; }
+    if (a === 'create' && on.size) {
+      const b = $('[data-a="create"]', bd); b.disabled = true; b.textContent = 'Creating…';
+      try {
+        for (const n of names.filter(x => on.has(x))) { const f = await createFolder(n); S.sections.push({ id: f.id, name: f.name }); S.files[f.id] = []; }
+        S.sections.sort((x, y) => x.name.localeCompare(y.name)); await saveListing();
+        localStorage.removeItem('sentra.chooseCats'); closeSheet(); toast(on.size === 1 ? 'Category created' : `${on.size} categories created`); render();
+      } catch (e) { handleErr(e); b.disabled = false; paint(); }
+    }
+  });
+  const addOwn = () => {
+    const inp = $('#catnew', bd), n = inp.value.trim().replace(/\s+/g, ' ');
+    if (!n) return inp.focus();
+    if (!names.some(x => x.toLowerCase() === n.toLowerCase())) names.push(n);
+    on.add(names.find(x => x.toLowerCase() === n.toLowerCase())); inp.value = ''; paint();
+  };
+  $('#catnew', bd).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addOwn(); } });
+  const paint = () => {
+    $('.catchips', bd).innerHTML = names.map(chip).join('');
+    const b = $('[data-a="create"]', bd); b.disabled = !on.size;
+    b.textContent = !on.size ? 'Choose at least one' : on.size === 1 ? 'Create 1 category' : `Create ${on.size} categories`;
+  };
+  paint();
+}
 async function ensureRoot() {
   await whoAmI();
   const email = (me().email || '').toLowerCase();
@@ -377,7 +412,8 @@ async function ensureRoot() {
   let id = (found.find(f => f.id === CFG.knownRoot) || found[0] || {}).id;
   if (!id) {
     id = (await driveJSON(`${API}/files?fields=id`, 'POST', { name: 'SENTRA', mimeType: FOLDER, parents: ['root'] })).id;
-    for (const n of CFG.defaultSections) await driveJSON(`${API}/files?fields=id`, 'POST', { name: n, mimeType: FOLDER, parents: [id] });
+    // no categories are made for a new person; they choose their own after connecting
+    localStorage.setItem('sentra.chooseCats', id);
   }
   if (id !== ROOT_ID) { S.sections = []; S.folders = []; S.files = {}; }
   ROOT_ID = id;
@@ -418,6 +454,8 @@ async function refreshAll(silent = false) {
     S.files = files; S.listedAt = Date.now();
     await saveListing();
     prefetchCards();
+    if (localStorage.getItem('sentra.chooseCats') === ROOT_ID && !S.sections.length && !S.catAsked) { S.catAsked = true; setTimeout(chooseCategories, 400); }
+    else if (S.sections.length) localStorage.removeItem('sentra.chooseCats');
     S.syncError = '';
     loadShared().then(loadLinks).catch(() => {});
   } catch (e) {
@@ -1162,7 +1200,7 @@ function renderHome() {
   let body;
   const exp = S.sections.length ? expiring() : [];
   if (!S.sections.length) {
-    body = S.loading ? '<div class="spinner"></div>' : `<div class="empty">${token() ? 'No categories yet.' : 'Connect to Google Drive to load your documents.'}</div>`;
+    body = S.loading ? '<div class="spinner"></div>' : `<div class="empty">${token() ? `No categories yet.<br><br><button class="bigbtn" data-act="choosecats">Add your categories</button>` : 'Connect to Google Drive to load your documents.'}</div>`;
   } else {
     const loose = (S.files[ROOT_ID] || []).length;
     const hv = view('homeView', 'grid');
@@ -2200,6 +2238,7 @@ document.addEventListener('click', async (e) => {
     if (act === 'selall') { const ids = (b.dataset.ids || '').split(',').filter(Boolean); S.sel = ids.every(i => S.sel.has(i)) ? new Set() : new Set(ids); return render(); }
     if (act === 'add') return addFlow(S.route.name === 'section' && !S.route.shared ? S.route.id : S.route.name === 'section' ? S.route.id : null);
     if (act === 'secmenu') return sectionMenu(S.route.id);
+    if (act === 'choosecats') return chooseCategories();
     if (act === 'newsec') {
       const n = await ask('New category', { placeholder: 'e.g. Car Documents', ok: 'Create' }); if (!n) return;
       const f = await createFolder(n); S.sections.push({ id: f.id, name: f.name }); S.sections.sort((x, y) => x.name.localeCompare(y.name));
