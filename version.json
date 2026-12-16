@@ -1,1 +1,1 @@
-{ "version": "2.7.1", "notes": "Friend requests show reliably and appear on Home." }
+{ "version": "2.7.2", "notes": "Sharing many documents: dropped connections are retried, and you get a clear summary if any could not be shared." }

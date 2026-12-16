@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.7.1';
+const VERSION = '2.7.2';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -3021,21 +3021,53 @@ function shareSheet(preset = {}) {
     else if (pick === 'cats') items = S.sections.filter(s => chosenCats.has(s.id)).map(s => ({ id: s.id, name: s.name, mimeType: FOLDER, properties: s.viewOnly ? { sentraViewOnly: '1' } : {} }));
     else items = allFiles().filter(f => chosenDocs.has(f.id));
     if (!items.length) return toast(pick === 'cats' ? 'Choose at least one category' : 'Choose at least one document');
-    const step = progressSheet(`Sharing with ${email}…`, items.length);
-    try {
-      for (const [i, it] of items.entries()) { await shareItem(it, email, level, notify); step(i + 1); }
-      closeSheet(); toast('Shared ✓');
-      items.forEach(it => { const sec = S.sections.find(s => s.id === it.id); if (sec) sec.shared = true; });
-      S.sel = null; saveListing();
-      if (S.route.name === 'friend' && S.route.email === email) loadFriend(email); else render();
-      if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email);
-    } catch (e) {
-      closeSheet();
-      if (/invalid|not.*found|notify/i.test(e.message || '') && !notify) toast('Google needs to email this person first. Turn on “Also email them” and try again.', 5000);
-      else handleErr(e);
-    }
+    runShare(items, email, level, notify);
   };
   draw();
+}
+
+// share one by one; a dropped connection is retried, one failure never stops the rest, and the end says exactly what happened
+const netErr = (e) => e instanceof TypeError || /load failed|network|failed to fetch|timed? ?out|429|5\d\d|rate|backend/i.test((e && e.message) || '');
+async function shareWithRetry(it, email, level, notify) {
+  for (let t = 1; ; t++) {
+    try { return await shareItem(it, email, level, notify); }
+    catch (e) { if (t >= 3 || !netErr(e) || !navigator.onLine) throw e; await new Promise(r => setTimeout(r, 900 * t)); }
+  }
+}
+async function runShare(items, email, level, notify) {
+  const step = progressSheet(`Sharing with ${email}…`, items.length);
+  const done = [], failed = []; let lastErr = null, needsNotify = false, authLost = false;
+  for (const [i, it] of items.entries()) {
+    if (authLost) { failed.push(it); continue; }
+    try { await shareWithRetry(it, email, level, notify); done.push(it); }
+    catch (e) {
+      failed.push(it); lastErr = e;
+      if (e instanceof AuthError) authLost = true;
+      if (!notify && /invalid|not.*found|notify/i.test(e.message || '')) needsNotify = true;
+    }
+    step(i + 1);
+  }
+  closeSheet();
+  done.forEach(it => { const sec = S.sections.find(s => s.id === it.id); if (sec) sec.shared = true; });
+  if (done.length) { S.sel = null; saveListing(); }
+  if (S.route.name === 'friend' && S.route.email === email) loadFriend(email); else render();
+  if (!failed.length) {
+    toast(items.length === 1 ? 'Shared ✓' : `All ${items.length} shared ✓`);
+    if (isOwnerOfApp() && !allowedList().includes(email)) allowHelper(email);
+    return;
+  }
+  if (needsNotify && !done.length) return toast('Google needs to email this person first. Turn on “Also email them” and try again.', 5000);
+  const why = authLost ? 'Google asked SENTRA to sign in again.' : !navigator.onLine ? 'You went offline.' : (lastErr && netErr(lastErr)) ? 'The connection dropped.' : 'Google did not accept them.';
+  sheet(`<h3>${done.length ? `${done.length} of ${items.length} shared` : 'Nothing was shared'}</h3>
+    <p class="sub">${failed.length === 1 ? 'One could not be shared' : `${failed.length} could not be shared`}. ${esc(why)} The rest ${done.length ? 'are shared with ' + esc(email) + '.' : 'were not changed.'}</p>
+    <div class="list sharefail">${failed.slice(0, 8).map(f => `<div class="file"><span class="ic">${ico(f.mimeType === FOLDER ? 'folder' : 'doc')}</span><div class="meta"><div class="t">${esc(f.name)}</div></div></div>`).join('')}${failed.length > 8 ? `<p class="note">and ${failed.length - 8} more</p>` : ''}</div>
+    <div class="row"><button data-a="close">Close</button><button class="primary" data-a="retry">${authLost ? 'Reconnect and try again' : 'Try again'}</button></div>`,
+  (a) => {
+    if (a !== 'retry') return;
+    closeSheet();
+    if (authLost && !token()) { toast('Reconnect, then tap Share again for these'); return signIn(); }
+    runShare(failed, email, level, notify);
+  });
 }
 
 /* --- friends: connect first, share later ------------------------------------------------------ */
