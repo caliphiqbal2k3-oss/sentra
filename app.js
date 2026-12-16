@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.6.3';
+const VERSION = '2.6.4';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1255,7 +1255,6 @@ function walletHome() {
   const inner = `<button class="wstack${wimgWait()}" data-wallet aria-label="Open wallet" style="--m:${m}">
       <span class="wback"></span>
       ${stack.map((f, k) => `<span class="wpk${k === m - 1 ? ' front' : ''}" style="--k:${k}">${cardFace(f)}</span>`).join('')}
-      <span class="wname">${esc(cardName(top))}</span>
       <span class="wfront"><img class="wfimg" src="img/wallet-front.webp?v=${VERSION}" alt="" decoding="sync">${text}</span>
       <span class="whit" data-wcard="${top.id}" role="button" aria-label="Open ${esc(cardName(top))}"></span>
     </button>`;
