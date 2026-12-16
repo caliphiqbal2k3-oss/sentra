@@ -554,12 +554,12 @@ input[type=search]::-webkit-search-cancel-button,input[type=search]::-webkit-sea
 /* open wallet: one unit = width/1200 */
 .wwrap{container-type:inline-size;margin:8px -2px 0}
 .wholder{position:relative;height:calc(26.37cqw + (var(--n) - 1) * 16cqw + 38.5cqw);filter:drop-shadow(0 12px 22px rgba(0,0,0,.38))}
-.wback{position:absolute;left:0;right:0;top:0;height:calc(26.37cqw + (var(--n) - 1) * 16cqw + 25cqw);border-style:solid;border-color:transparent;border-width:11.67cqw 5cqw 5cqw;border-image:url(img/wallet-back.webp?v=2.5.2) 140 60 60 fill stretch;box-sizing:border-box}
+.wback{position:absolute;left:0;right:0;top:0;height:calc(26.37cqw + (var(--n) - 1) * 16cqw + 25cqw);border-style:solid;border-color:transparent;border-width:11.67cqw 5cqw 5cqw;border-image:url(img/wallet-back.webp?v=2.5.3) 140 60 60 fill stretch;box-sizing:border-box}
 .wcard{position:absolute;left:4.42cqw;width:91.08cqw;top:calc(6.17cqw + var(--i) * 16cqw);aspect-ratio:1.586;z-index:calc(var(--i) + 2);padding:0;border:0;border-radius:3.33cqw;overflow:hidden;background:#20302A;cursor:pointer;box-shadow:0 -3px 10px rgba(0,0,0,.45);transition:transform .2s ease;-webkit-tap-highlight-color:transparent}
 .wcard:active{transform:translateY(-8px)}
 .wcard .cface{position:absolute;inset:0}
 .wcard .wnm{position:absolute;right:2.2cqw;top:2.2cqw;padding:1.1cqw 2.8cqw;border-radius:99px;background:rgba(6,24,17,.78);color:#FBF6EA;font:600 3.3cqw/1.1 var(--sans);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wfront{position:absolute;left:0;right:0;top:calc(20.12cqw + (var(--n) - 1) * 16cqw);height:44.75cqw;z-index:200;background:url(img/wallet-front.webp?v=2.5.2) top/100% auto no-repeat;pointer-events:none}
+.wfront{position:absolute;left:0;right:0;top:calc(20.12cqw + (var(--n) - 1) * 16cqw);height:44.75cqw;z-index:200;background:url(img/wallet-front.webp?v=2.5.3) top/100% auto no-repeat;pointer-events:none}
 .wfront .wtext{top:23.15cqw;left:9.8cqw;right:22cqw}
 .wfront .wtext .wi svg,.wfront .wtext .wbar{width:9cqw;height:9cqw}
 .wfront .wtext .wbar{width:1.5px}
@@ -635,3 +635,10 @@ input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:d
 .stime.fail{color:#E5534B}
 .wstack,.wholder,.wmini{opacity:0;transition:opacity .25s ease}
 .wstack.ready,.wholder.ready,.wmini.ready{opacity:1}
+/* wallet front drawn as a picture element (shows instantly once loaded) */
+.wfront{background:none!important}
+.wfront .wfimg{position:absolute;left:0;top:0;width:100%;height:auto;display:block;pointer-events:none}
+.wfront .wtext,.wfront .wadd{z-index:1}
+/* Home: tapping the front card opens it, the rest of the wallet opens the wallet */
+.wstack .wfront{pointer-events:auto}
+.wstack .whit{position:absolute;left:4.42cqw;width:91.08cqw;top:calc(6.17cqw + (var(--m) - 1) * 3cqw);height:10cqw;z-index:250;cursor:pointer}

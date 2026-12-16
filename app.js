@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.5.2';
+const VERSION = '2.5.3';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -963,8 +963,13 @@ let lastAppHtml = '', pointerDown = false, renderQueued = false;
 Object.defineProperty(window, 'APP_SCREEN', { set(h) {
   const app = $('#app');
   if (h === lastAppHtml && app.firstElementChild && app.firstElementChild.classList.contains('screen')) return;
-  lastAppHtml = h; app.innerHTML = h;
+  lastAppHtml = h;
+  // parts marked data-keep that did not change are kept as they are, so pictures in them never blink
+  const keep = new Map(); $$('[data-keep]', app).forEach(el => keep.set(el.dataset.keep, el));
+  app.innerHTML = h;
+  $$('[data-keep]', app).forEach(el => { const old = keep.get(el.dataset.keep); if (old) el.replaceWith(old); });
 } });
+function hashStr(t) { let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
 document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
 const pointerUp = () => { pointerDown = false; if (renderQueued) { renderQueued = false; setTimeout(render, 350); } };
 document.addEventListener('pointerup', pointerUp, true);
@@ -1247,13 +1252,14 @@ function walletHome() {
   // the card you opened last in front, up to 3 others peeking out just behind it
   const top = lastCard(cards), rest = cards.filter(f => f.id !== top.id).slice(0, 3);
   const stack = [...rest.reverse(), top], m = stack.length;
-  return `<div class="headrow"><h3>Wallet</h3></div>
-    <div class="wminiwrap"><button class="wstack${wimgWait()}" data-wallet aria-label="Open wallet" style="--m:${m}">
+  const inner = `<button class="wstack${wimgWait()}" data-wallet aria-label="Open wallet" style="--m:${m}">
       <span class="wback"></span>
       ${stack.map((f, k) => `<span class="wpk${k === m - 1 ? ' front' : ''}" style="--k:${k}">${cardFace(f)}</span>`).join('')}
       <span class="wname">${esc(cardName(top))}</span>
-      <span class="wfront">${text}</span>
-    </button></div>`;
+      <span class="wfront"><img class="wfimg" src="img/wallet-front.webp?v=${VERSION}" alt="" decoding="sync">${text}</span>
+      <span class="whit" data-wcard="${top.id}" role="button" aria-label="Open ${esc(cardName(top))}"></span>
+    </button>`;
+  return `<div class="headrow"><h3>Wallet</h3></div><div class="wminiwrap" data-keep="w${hashStr(inner.replace(' ready', ''))}">${inner}</div>`;
 }
 function renderWallet() {
   const cards = walletCards(), n = cards.length;
@@ -1262,7 +1268,7 @@ function renderWallet() {
     <div class="content">${n ? `<div class="wwrap"><div class="wholder${wimgWait()}" style="--n:${n}">
       <span class="wback"></span>
       ${cards.map((f, i) => `<button class="wcard" data-wcard="${f.id}" style="--i:${i}">${cardFace(f)}<span class="wnm">${esc(cardName(f))}</span></button>`).join('')}
-      <span class="wfront"><span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${n} card${n === 1 ? '' : 's'} · tap one to open</small></span></span>
+      <span class="wfront"><img class="wfimg" src="img/wallet-front.webp?v=${VERSION}" alt="" decoding="sync"><span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${n} card${n === 1 ? '' : 's'} · tap one to open</small></span></span>
         <span class="wadd" data-addcard role="button" aria-label="Add card">${ico('plus')}</span></span>
     </div></div><p class="whint">Tap a card to open it</p>`
     : `<div class="empty">No cards yet.<br><br><button class="bigbtn" data-addcard>Add a card</button></div>`}

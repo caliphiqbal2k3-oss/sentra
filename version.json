@@ -1,1 +1,1 @@
-{ "version": "2.5.2", "notes": "The wallet no longer flashes without its front when the app opens." }
+{ "version": "2.5.3", "notes": "Tap the front card on Home to open it straight away; the wallet front no longer blinks when the app opens." }
