@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.5.1';
+const VERSION = '2.5.2';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1198,6 +1198,13 @@ const CARD_W = 1600, CARD_H = 1009; // sharp enough to zoom into small text
 const WLAST = 'sentra.wlast';
 const walletCards = () => (S.walletId && S.files[S.walletId] ? S.files[S.walletId] : []).map(f => ({ ...f, _sec: S.walletId }));
 const cardName = (f) => (f.name || 'Card').replace(/\.(jpe?g|png|webp|heic)$/i, '');
+// load the wallet pictures early (while the PIN is typed) so the wallet never appears half-built
+let WIMG_OK = false;
+const WIMG_LOAD = Promise.all(['wallet-front', 'wallet-back', 'wallet-holder'].map(n => { const i = new Image(); i.src = `img/${n}.webp?v=${VERSION}`; return (i.decode ? i.decode() : new Promise(r => { i.onload = r; })).catch(() => {}); }))
+  .then(() => { WIMG_OK = true; $$('.wstack,.wholder,.wmini').forEach(el => el.classList.add('ready')); });
+// if the pictures are very slow, show the wallet anyway a moment after it is first drawn
+let WIMG_T = 0;
+function wimgWait() { if (!WIMG_OK && !WIMG_T) WIMG_T = setTimeout(() => { WIMG_OK = true; $$('.wstack,.wholder,.wmini').forEach(el => el.classList.add('ready')); }, 2500); return WIMG_OK ? ' ready' : ''; }
 const CARD_URL = new Map(); // id -> { url, two } (this session only)
 function cardImg(f) {
   const c = CARD_URL.get(f.id);
@@ -1236,12 +1243,12 @@ function walletHome() {
   const label = (n) => n ? n + ' card' + (n === 1 ? '' : 's') : 'Tap to add your first card';
   const text = `<span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${label(cards.length)}</small></span></span>`;
   if (!cards.length) return `<div class="headrow"><h3>Wallet</h3></div>
-    <button class="wmini" data-wallet aria-label="Add your first card"><img class="wbase" src="img/wallet-holder.webp?v=${VERSION}" alt="">${text}</button>`;
+    <button class="wmini${wimgWait()}" data-wallet aria-label="Add your first card"><img class="wbase" src="img/wallet-holder.webp?v=${VERSION}" alt="">${text}</button>`;
   // the card you opened last in front, up to 3 others peeking out just behind it
   const top = lastCard(cards), rest = cards.filter(f => f.id !== top.id).slice(0, 3);
   const stack = [...rest.reverse(), top], m = stack.length;
   return `<div class="headrow"><h3>Wallet</h3></div>
-    <div class="wminiwrap"><button class="wstack" data-wallet aria-label="Open wallet" style="--m:${m}">
+    <div class="wminiwrap"><button class="wstack${wimgWait()}" data-wallet aria-label="Open wallet" style="--m:${m}">
       <span class="wback"></span>
       ${stack.map((f, k) => `<span class="wpk${k === m - 1 ? ' front' : ''}" style="--k:${k}">${cardFace(f)}</span>`).join('')}
       <span class="wname">${esc(cardName(top))}</span>
@@ -1252,7 +1259,7 @@ function renderWallet() {
   const cards = walletCards(), n = cards.length;
   APP_SCREEN = `<div class="screen">
     <div class="topbar"><button class="iconbtn" data-act="back" aria-label="Back">${ico('back')}</button><h2>Wallet</h2><button class="iconbtn" data-addcard aria-label="Add card">${ico('plus')}</button></div>
-    <div class="content">${n ? `<div class="wwrap"><div class="wholder" style="--n:${n}">
+    <div class="content">${n ? `<div class="wwrap"><div class="wholder${wimgWait()}" style="--n:${n}">
       <span class="wback"></span>
       ${cards.map((f, i) => `<button class="wcard" data-wcard="${f.id}" style="--i:${i}">${cardFace(f)}<span class="wnm">${esc(cardName(f))}</span></button>`).join('')}
       <span class="wfront"><span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${n} card${n === 1 ? '' : 's'} · tap one to open</small></span></span>
