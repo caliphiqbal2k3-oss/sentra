@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.5.3';
+const VERSION = '2.6.0';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1352,29 +1352,60 @@ function pickDocument() {
     loadThumbs();
   });
 }
-async function sideCanvases(choice) {
-  // returns one canvas (a photo) or up to two (a PDF: front and back)
-  if (choice.kind === 'doc') {
-    toast('Opening the document…');
-    const blob = await download(choice.doc);
-    if ((blob.type || '').includes('pdf') || kindOf(choice.doc) === 'pdf') return pdfPages(blob);
-    return [await fileCanvas(blob)];
-  }
-  if (choice.kind === 'pdf') { toast('Opening the PDF…'); return pdfPages(choice.file); }
-  return [await fileCanvas(choice.file)];
+// one side of a card: a straight photo, or one page of a PDF (you choose the page)
+async function pdfOpen(blob) {
+  if (!window.pdfjsLib) { await loadScript(CFG.pdfjs); window.pdfjsLib.GlobalWorkerOptions.workerSrc = CFG.pdfWorker; }
+  return window.pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
 }
-function sourceSheet(title, sub, canSkip) {
+async function pdfRender(pdf, i, long = 3000) {
+  const page = await pdf.getPage(i); const vp0 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: long / Math.max(vp0.width, vp0.height) });
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise; return c;
+}
+function pickPage(pdf, title, hint) {
   return new Promise(res => {
+    const n = Math.min(pdf.numPages, 12);
+    const bd = sheet(`<h3>${esc(title)}</h3><p class="sub">Tap the page to use. This PDF has ${pdf.numPages} pages.</p>
+      <div class="pgpick">${Array.from({ length: n }, (_, i) => `<button data-a="pg:${i + 1}"${i + 1 === hint ? ' class="hint"' : ''}><span class="pgth" id="pgth${i + 1}"></span><small>Page ${i + 1}</small></button>`).join('')}</div>`,
+    (a) => { if (a.startsWith('pg:')) { closeSheet(); res(+a.slice(3)); } else res(null); });
+    (async () => { for (let i = 1; i <= n; i++) { try { const c = await pdfRender(pdf, i, 360); const el = $('#pgth' + i, bd); if (!el) return; c.className = 'pgimg'; el.appendChild(c); } catch { /* skip */ } } })();
+  });
+}
+async function getSide(choice, title, hint) {
+  if (choice.kind === 'samepdf') { toast('Opening the page…'); return { cv: await pdfRender(choice.pdf, choice.page), pdf: choice.pdf, page: choice.page }; }
+  let blob = choice.file, isPdf = choice.kind === 'pdf';
+  if (choice.kind === 'doc') { toast('Opening the document…'); blob = await download(choice.doc); isPdf = (blob.type || '').includes('pdf') || kindOf(choice.doc) === 'pdf'; }
+  if (isPdf) {
+    const pdf = await pdfOpen(blob);
+    const page = pdf.numPages > 1 ? await pickPage(pdf, title, hint) : 1;
+    if (!page) return null;
+    toast('Opening the page…');
+    return { cv: await pdfRender(pdf, page), pdf, page };
+  }
+  return { cv: await fileCanvas(blob) };
+}
+// where a side comes from; opts: { skip, same: { pdf, page } }
+function sourceSheet(title, sub, opts = {}) {
+  return new Promise(res => {
+    const same = opts.same, n = same ? same.pdf.numPages : 0;
+    const sameLabel = n === 2 ? `Use page ${same.page === 1 ? 2 : 1} of the same PDF` : 'Another page of the same PDF';
     sheet(`<h3>${esc(title)}</h3><p class="sub">${esc(sub)}</p>
+      ${n > 1 ? `<button class="opt" data-a="same"><span class="oi">${ico('pdf')}</span>${sameLabel}</button>` : ''}
+      ${walletDocs().length ? `<button class="opt" data-a="doc"><span class="oi">${ico('folder')}</span>From your documents</button>` : ''}
       <button class="opt" data-a="cam"><span class="oi">${ico('camera')}</span>Take a photo</button>
       <button class="opt" data-a="lib"><span class="oi">${ico('image')}</span>Choose a photo</button>
-      ${walletDocs().length ? `<button class="opt" data-a="doc"><span class="oi">${ico('folder')}</span>From your documents</button>` : ''}
-      ${canSkip === 'pdf' ? `<button class="opt" data-a="pdf"><span class="oi">${ico('pdf')}</span>From a PDF<span class="v">page 1 front, page 2 back</span></button>` : ''}
-      ${canSkip === true ? `<button class="opt" data-a="skip"><span class="oi">${ico('right')}</span>Skip — this card has no back</button>` : ''}`,
+      <button class="opt" data-a="pdf"><span class="oi">${ico('doc')}</span>A PDF from your phone</button>
+      ${opts.skip ? `<button class="opt" data-a="skip"><span class="oi">${ico('right')}</span>Skip — this card has no back</button>` : ''}`,
     (a) => {
       if (a === 'close' || !a) return res(null);
       closeSheet();
       if (a === 'skip') return res('skip');
+      if (a === 'same') {
+        if (n === 2) return res({ kind: 'samepdf', pdf: same.pdf, page: same.page === 1 ? 2 : 1 });
+        return pickPage(same.pdf, 'Back — choose the page', same.page + 1).then(pg => res(pg ? { kind: 'samepdf', pdf: same.pdf, page: pg } : null));
+      }
       if (a === 'doc') return pickDocument().then(f => res(f ? { kind: 'doc', doc: f } : null));
       const inp = document.createElement('input'); inp.type = 'file';
       inp.accept = a === 'pdf' ? 'application/pdf' : 'image/*';
@@ -1382,19 +1413,6 @@ function sourceSheet(title, sub, canSkip) {
       openPicker(inp, (fl) => res(fl[0] ? { kind: a, file: fl[0] } : null));
     });
   });
-}
-async function pdfPages(blob) {
-  if (!window.pdfjsLib) { await loadScript(CFG.pdfjs); window.pdfjsLib.GlobalWorkerOptions.workerSrc = CFG.pdfWorker; }
-  const pdf = await window.pdfjsLib.getDocument({ data: await blob.arrayBuffer() }).promise;
-  const out = [];
-  for (let i = 1; i <= Math.min(2, pdf.numPages); i++) {
-    const page = await pdf.getPage(i); const vp0 = page.getViewport({ scale: 1 });
-    const vp = page.getViewport({ scale: 3000 / Math.max(vp0.width, vp0.height) });
-    const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
-    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-    await page.render({ canvasContext: ctx, viewport: vp }).promise; out.push(c);
-  }
-  return out;
 }
 async function fileCanvas(file) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
@@ -1521,17 +1539,15 @@ function cropCard(src, title) {
 async function addCardFlow(existing, fromDoc) {
   S.picking = Date.now();
   try {
-    const first = fromDoc ? { kind: 'doc', doc: fromDoc } : await sourceSheet(existing ? 'Retake the front' : 'Add a card', 'Start with the front of the card.', existing ? false : 'pdf');
+    const first = fromDoc ? { kind: 'doc', doc: fromDoc } : await sourceSheet(existing ? 'Retake the front' : 'Add a card', 'Start with the front of the card.');
     if (!first) return;
-    let front, back = null;
-    const pages = await sideCanvases(first);
-    front = await cropCard(pages[0], 'Front'); if (!front) return;
-    if (pages[1]) { back = await cropCard(pages[1], 'Back'); if (!back) return; }
-    else {
-      const second = await sourceSheet('Now the back', 'Take or choose a photo of the back of the card.', true);
-      if (!second) return;
-      if (second !== 'skip') { const p2 = await sideCanvases(second); back = await cropCard(p2[0], 'Back'); if (!back) return; }
-    }
+    let back = null;
+    const f1 = await getSide(first, 'Front — choose the page', 1); if (!f1) return;
+    const front = await cropCard(f1.cv, 'Front'); if (!front) return;
+    // the back can come from anywhere: the same PDF, another document, a photo
+    const second = await sourceSheet('Now the back', 'Choose where the back of the card comes from.', { skip: true, same: f1.pdf ? { pdf: f1.pdf, page: f1.page } : null });
+    if (!second) return;
+    if (second !== 'skip') { const b1 = await getSide(second, 'Back — choose the page', 2); if (!b1) return; back = await cropCard(b1.cv, 'Back'); if (!back) return; }
     const srcDoc = first.kind === 'doc' ? first.doc : null;
     const guess = srcDoc ? srcDoc.name.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/\s*\((front|back)\)\s*$/i, '') : '';
     const name = existing ? cardName(existing) : await ask('Name this card', { value: guess, placeholder: 'e.g. Emirates ID', ok: 'Save' });
