@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const VERSION = '2.6.2';
+const VERSION = '2.6.3';
 const CFG = {
   clientId: '184616960179-9219ts4fg644jjbklvsvsj5go8hemlvq.apps.googleusercontent.com',
   knownRoot: '10jELrc1v0qO_c5ljzE2NcBsrcHPWhVqO', // the app owner's existing SENTRA folder
@@ -1269,7 +1269,7 @@ function renderWallet() {
       <span class="wback"></span>
       ${cards.map((f, i) => `<button class="wcard" data-wcard="${f.id}" style="--i:${i}">${cardFace(f)}<span class="wnm">${esc(cardName(f))}</span></button>`).join('')}
       <span class="wfront"><img class="wfimg" src="img/wallet-front.webp?v=${VERSION}" alt="" decoding="sync"><span class="wtext"><span class="wi">${ico('cards')}</span><span class="wbar"></span><span><b>My Wallet</b><small>${n} card${n === 1 ? '' : 's'} · tap one to open</small></span></span>
-</span>
+        <span class="wadd" data-addcard role="button" aria-label="Add card">${ico('plus')}</span></span>
     </div></div><p class="whint">Tap a card to open it</p>`
     : `<div class="empty">No cards yet.<br><br><button class="bigbtn" data-addcard>Add a card</button></div>`}
     </div></div>`;
