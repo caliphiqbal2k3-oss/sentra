@@ -1,1 +1,1 @@
-{ "version": "2.6.0", "notes": "Wallet cards: take the front and the back from different documents, and choose any page of a PDF." }
+{ "version": "2.6.1", "notes": "Pick both pages of a PDF at once for a card, and choose which one is the front and which is the back." }
